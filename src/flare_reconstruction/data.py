@@ -1,4 +1,4 @@
-"""Read FLARE shots, list the available shot IDs and split them by shot."""
+"""Read FLARE shots, list the available shot IDs, split them by shot and cache the time window."""
 
 import hashlib
 import json
@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+import torch
 
 COMPONENTS = ("BR", "BZ", "BY")
 CHANNELS = COMPONENTS + ("JY",)
@@ -26,6 +27,12 @@ class Shot:
 
 def channel_folder(data_root, channel):
     return Path(data_root) / f"{channel}_cropped_05us"
+
+
+def frame_times(config):
+    """Times of the frames in the study window, in microseconds."""
+    start, stop = config["time_window_us"]
+    return np.arange(start, stop + 1, config["time_step_us"])
 
 
 def list_shot_ids(data_root):
@@ -107,3 +114,65 @@ def load_splits(path):
     if hash_splits(splits) != record["sha256"]:
         raise ValueError(f"{path}: shot lists do not match the recorded hash")
     return splits
+
+
+def save_cache(path, data_root, shot_ids, time, grid_shape):
+    """Read the time window of every shot once and save all of it as one array."""
+    B = np.empty((len(shot_ids), len(time), *grid_shape, len(COMPONENTS)), dtype=np.float32)
+    for index, shot_id in enumerate(shot_ids):
+        if index % 100 == 0:
+            print(f"shot {index} of {len(shot_ids)}", flush=True)
+        shot = load_shot(data_root, shot_id, time, grid_shape)
+        if index == 0:
+            R, Z = shot.R, shot.Z
+        elif not (np.array_equal(shot.R, R) and np.array_equal(shot.Z, Z)):
+            raise ValueError(f"shot {shot_id}: grid differs from the first shot")
+        B[index] = shot.B
+    temporary = Path(path).with_suffix(".tmp.npz")
+    np.savez(temporary, B=B, shot_ids=np.array(shot_ids), time=time, R=R, Z=Z)
+    temporary.replace(path)  # a half-written cache is never left under the final name
+
+
+def get_device():
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+@dataclass
+class Fields:
+    """The cached shots, normalized with training statistics, on one device."""
+
+    R: torch.Tensor  # [R], cm
+    Z: torch.Tensor  # [Z], cm
+    mean_map: torch.Tensor  # [pixel, component], gauss, mean over the training frames
+    std: torch.Tensor  # [component], gauss, standard deviation over the training frames
+    B: dict  # split -> (B - mean_map) / std, [shot, time, pixel, component]
+    shot_ids: dict  # split -> [shot]
+
+
+def load_fields(config, device):
+    """Load the cache, split it and normalize every split with the training mean map and standard deviations."""
+    with np.load(config["paths"]["cache"]) as cache:
+        B, shot_ids, time, R, Z = (cache[name] for name in ("B", "shot_ids", "time", "R", "Z"))
+    if not np.array_equal(time, frame_times(config)):
+        raise ValueError("the cache was built for a different time window; run the cache command again")
+    splits = load_splits(config["paths"]["splits"])
+    index = {name: np.flatnonzero(np.isin(shot_ids, split)) for name, split in splits.items()}
+    if any(len(index[name]) != len(split) for name, split in splits.items()):
+        raise ValueError("the cache does not hold every shot of the splits; run the cache command again")
+
+    B = B.reshape(*B.shape[:2], -1, B.shape[-1])  # [shot, time, pixel, component]
+    train = B[index["train"]]
+    mean_map = train.mean(axis=(0, 1), dtype=np.float64).astype(np.float32)
+    std = train.std(axis=(0, 1, 2), dtype=np.float64).astype(np.float32)
+    return Fields(
+        R=torch.from_numpy(R.astype(np.float32)).to(device),
+        Z=torch.from_numpy(Z.astype(np.float32)).to(device),
+        mean_map=torch.from_numpy(mean_map).to(device),
+        std=torch.from_numpy(std).to(device),
+        B={name: torch.from_numpy((B[i] - mean_map) / std).to(device) for name, i in index.items()},
+        shot_ids={name: shot_ids[i] for name, i in index.items()},
+    )

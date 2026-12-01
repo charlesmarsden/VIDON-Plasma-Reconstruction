@@ -1,5 +1,7 @@
 paths:
   data: data/raw
+  cache: runs/fields.npz
+  runs: runs
   splits: results/manifests/splits.json
   processing_versions: results/manifests/processing_versions.json
   audit_report: docs/data_audit.md
@@ -49,3 +51,20 @@ split:
     train: 0.70
     validation: 0.15
     test: 0.15
+
+# added to the covariance diagonal (the normalized field has variance near 1); chosen on the validation shots,
+# where the error is flat from 1e-6 to 1e-4 and rises above that
+lse_regularization: 1.0e-4
+
+model:
+  n_heads: 4
+  width: 128
+
+training:
+  n_updates: 120000
+  batch_size: 64  # shots per update, shared between the three site counts
+  learning_rate: 1.0e-3
+  weight_decay: 1.0e-4
+  warmup_fraction: 0.02
+  final_learning_rate_fraction: 0.01
+  validate_every: 2000

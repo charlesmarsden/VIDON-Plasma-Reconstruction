@@ -6,7 +6,7 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 
-from .data import CHANNELS, load_shot, load_splits
+from .data import CHANNELS, frame_times, load_shot, load_splits
 from .operators import METERS_PER_CM, TESLA_PER_GAUSS, compute_current_density, compute_divergence, derivative
 
 JY_TOLERANCE = 1e-3  # MA/m^2, largest accepted RMS of stored JY plus JY from B
@@ -55,8 +55,7 @@ def plot_example(shot, frame, path):
 
 def run_audit(config, data_root):
     splits = load_splits(config["paths"]["splits"])
-    start, stop = config["time_window_us"]
-    time = np.arange(start, stop + 1, config["time_step_us"])
+    time = frame_times(config)
 
     problems = {}  # shot_id -> reason, for shots in the split
     n_values = 0

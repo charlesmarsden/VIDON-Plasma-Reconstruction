@@ -9,13 +9,28 @@ from pathlib import Path
 import yaml
 
 from .audit import run_audit
-from .data import list_shot_ids, load_splits, read_processing_version, save_splits, split_shots
+from .baselines import run_baselines
+from .data import (
+    frame_times,
+    list_shot_ids,
+    load_splits,
+    read_processing_version,
+    save_cache,
+    save_splits,
+    split_shots,
+)
+from .metrics import summarize
+from .train import train
 
 
 def main():
     parser = argparse.ArgumentParser(prog="python -m flare_reconstruction")
-    parser.add_argument("command", choices=["split", "label", "audit"])
+    parser.add_argument("command", choices=["split", "label", "audit", "cache", "baselines", "train", "summarize"])
     parser.add_argument("--config", default="configs/study.yaml")
+    parser.add_argument("--trunk", choices=["learned", "svd"], default="learned", help="train: kind of trunk")
+    parser.add_argument("--rank", type=int, default=64, help="train: number of spatial functions")
+    parser.add_argument("--lse", action="store_true", help="train: the network is a correction added to LSE")
+    parser.add_argument("--seed", type=int, default=0, help="train: random seed")
     arguments = parser.parse_args()
 
     config = yaml.safe_load(Path(arguments.config).read_text())
@@ -33,8 +48,17 @@ def main():
         Path(config["paths"]["processing_versions"]).write_text(json.dumps(versions, indent=1) + "\n")
         for name, shot_ids in splits.items():
             print(name, dict(collections.Counter(versions[shot_id] for shot_id in shot_ids)))
-    else:
+    elif arguments.command == "audit":
         run_audit(config, data_root)
+    elif arguments.command == "cache":
+        shot_ids = sorted(sum(load_splits(config["paths"]["splits"]).values(), []))
+        save_cache(config["paths"]["cache"], data_root, shot_ids, frame_times(config), config["grid_shape"])
+    elif arguments.command == "baselines":
+        run_baselines(config)
+    elif arguments.command == "train":
+        train(config, arguments.trunk, arguments.lse, arguments.rank, arguments.seed)
+    else:
+        summarize(config["paths"]["runs"])
 
 
 if __name__ == "__main__":
