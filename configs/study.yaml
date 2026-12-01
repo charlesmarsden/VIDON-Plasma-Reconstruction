@@ -1,0 +1,51 @@
+paths:
+  data: data/raw
+  splits: results/manifests/splits.json
+  processing_versions: results/manifests/processing_versions.json
+  audit_report: docs/data_audit.md
+  audit_figure: docs/data_audit.png
+
+time_window_us: [261, 340]  # inclusive
+time_step_us: 1
+grid_shape: [48, 42]  # [R, Z]
+
+# shortcut: misses probe faults below this value, replace with a per-probe check if they affect results
+max_abs_B_gauss: 1200  # the audit flags shots with a larger |B| in the time window as probe faults
+
+excluded_shots:  # found by the audit
+  5140: B exceeds 1200 G
+  5143: B exceeds 1200 G
+  5190: B exceeds 1200 G
+  5244: B exceeds 1200 G
+  5387: stored JY does not match the curl of B
+  5403: stored JY does not match the curl of B
+  5874: B exceeds 1200 G
+  5875: B exceeds 1200 G
+  5876: B exceeds 1200 G
+  6012: B exceeds 1200 G
+  6180: patch of exact zeros in JY
+  6236: patch of exact zeros in BR
+  6560: B exceeds 1200 G
+  6586: B exceeds 1200 G
+  6632: patch of exact zeros in JY
+  6745: B exceeds 1200 G
+  6781: B exceeds 1200 G
+  6790: B exceeds 1200 G
+  6799: B exceeds 1200 G
+  6824: B exceeds 1200 G
+  6825: B exceeds 1200 G
+  6831: B exceeds 1200 G
+  6837: B exceeds 1200 G
+  6844: B exceeds 1200 G
+  6861: patches of exact zeros in BZ and BY
+  6894: B exceeds 1200 G
+  6906: B exceeds 1200 G
+  6947: B exceeds 1200 G
+  7008: B exceeds 1200 G
+
+split:
+  seed: 0
+  fractions:
+    train: 0.70
+    validation: 0.15
+    test: 0.15
