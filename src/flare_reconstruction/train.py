@@ -109,7 +109,10 @@ def train(config, trunk, use_lse, rank, seed):
             update, n_updates, settings["warmup_fraction"], settings["final_learning_rate_fraction"]
         ),
     )
-    commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    try:
+        commit = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    except OSError:  # git is not installed here
+        commit = ""
     record = {
         "name": name,
         "trunk": trunk,
