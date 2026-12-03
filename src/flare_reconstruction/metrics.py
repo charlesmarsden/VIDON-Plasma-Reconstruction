@@ -29,14 +29,15 @@ def compute_errors(prediction, reference, withheld, std, R, Z):
 
 
 @torch.no_grad()
-def evaluate(reconstruct, fields, split, batch_size=2048):
-    """Errors of one method on one split, [site count, shot, 4], averaged over the frames of each shot.
+def evaluate(reconstruct, fields, B, batch_size=2048):
+    """Errors of one method on the shots B [shot, time, pixel, component], averaged over the frames of each shot.
 
-    reconstruct(n_sites, readings) returns the normalized field [frame, pixel, component] from the readings
-    [frame, n_sites, component] at the evaluation layout. Pixels that are a site at any site count are not
-    scored for the field, so every site count is scored on the same pixels.
+    Returns [site count, shot, 4]. reconstruct(n_sites, readings) returns the normalized field
+    [frame, pixel, component] from the readings [frame, n_sites, component] at the evaluation layout.
+    Pixels that are a site at any site count are not scored for the field, so every site count is scored
+    on the same pixels.
     """
-    frames = fields.B[split].flatten(0, 1)
+    frames = B.flatten(0, 1)
     layouts = {n_sites: grid_layouts(n_sites, fields.R, fields.Z) for n_sites in SITE_COUNTS}
     sites = {n_sites: layout[evaluation_shift(len(layout))] for n_sites, layout in layouts.items()}
     withheld = torch.ones(frames.shape[1], dtype=torch.bool, device=frames.device)
@@ -53,7 +54,7 @@ def evaluate(reconstruct, fields, split, batch_size=2048):
                 for batch in frames.split(batch_size)
             ]
         )
-        errors.append(per_frame.unflatten(0, (len(fields.B[split]), -1)).mean(dim=1))
+        errors.append(per_frame.unflatten(0, (len(B), -1)).mean(dim=1))
     return torch.stack(errors)
 
 
@@ -68,27 +69,36 @@ def save_errors(path, errors, shot_ids, processing_versions_path):
                 writer.writerow([shot_id, versions[str(shot_id)], n_sites, *values])
 
 
+def read_errors(path):
+    with Path(path).open() as file:
+        return list(csv.DictReader(file))
+
+
+def mean_error(rows, names, column=None, value=None):
+    """Mean of the named errors over the rows, or over the rows whose column equals value."""
+    selected = [row for row in rows if column is None or row[column] == str(value)]
+    return sum(float(row[name]) for row in selected for name in names) / (len(selected) * len(names))
+
+
 def summarize(runs_folder):
     """Print the mean validation errors of every finished run, best first.
 
-    B is the mean of the BR, BZ and BY errors (normalized). JY is in MA/m^2.
+    B is the mean of the BR, BZ and BY errors (normalized). JY is in MA/m^2. "B train" is the B error of a
+    network on the training shots it was also scored on.
     """
+    B_names, JY_names = ERROR_NAMES[:3], ERROR_NAMES[3:]
     table = []
     for path in Path(runs_folder).glob("*/validation.csv"):
-        with path.open() as file:
-            rows = list(csv.DictReader(file))
-
-        def mean(names, column=None, value=None):
-            selected = [row for row in rows if column is None or row[column] == str(value)]
-            return sum(float(row[name]) for row in selected for name in names) / (len(selected) * len(names))
-
-        B = [mean(ERROR_NAMES[:3], "n_sites", n_sites) for n_sites in SITE_COUNTS]
-        JY = [mean(ERROR_NAMES[3:], "n_sites", n_sites) for n_sites in SITE_COUNTS]
-        versions = [mean(ERROR_NAMES[:3], "processing_version", version) for version in ("early", "late")]
-        table.append((mean(ERROR_NAMES[:3]), path.parent.name, B, JY, versions))
+        rows = read_errors(path)
+        train_path = path.with_name("train.csv")
+        B_train = f"{mean_error(read_errors(train_path), B_names):.4f}" if train_path.exists() else ""
+        B = [mean_error(rows, B_names, "n_sites", n_sites) for n_sites in SITE_COUNTS]
+        JY = [mean_error(rows, JY_names, "n_sites", n_sites) for n_sites in SITE_COUNTS]
+        versions = [mean_error(rows, B_names, "processing_version", version) for version in ("early", "late")]
+        table.append((mean_error(rows, B_names), path.parent.name, B_train, B, JY, versions))
 
     sites = "".join(f"{n_sites:>8d}" for n_sites in SITE_COUNTS)
-    print(f"{'run':36s}{'B mean':>8s} | B at{sites} | JY at{sites} | B early    late")
-    for B_mean, name, B, JY, versions in sorted(table):
+    print(f"{'run':42s}{'B mean':>8s}{'B train':>9s} | B at{sites} | JY at{sites} | B early    late")
+    for B_mean, name, B_train, B, JY, versions in sorted(table):
         columns = [" ".join(f"{value:7.4f}" for value in values) for values in (B, JY, versions)]
-        print(f"{name:36s}{B_mean:8.4f} |      {columns[0]} |       {columns[1]} | {columns[2]}")
+        print(f"{name:42s}{B_mean:8.4f}{B_train:>9s} |      {columns[0]} |       {columns[1]} | {columns[2]}")

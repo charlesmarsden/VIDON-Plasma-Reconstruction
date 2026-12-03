@@ -47,18 +47,30 @@ def make_study(folder):
     }
 
 
-@pytest.mark.parametrize("trunk, use_lse", [("learned", False), ("svd", True)])
-def test_training_writes_finite_validation_errors(tmp_path, trunk, use_lse):
-    train(make_study(tmp_path), trunk, use_lse, rank=3, seed=0)
+@pytest.mark.parametrize(
+    "trunk, use_lse, learning_rate, name",
+    [
+        ("learned", False, None, "vidon_learned_rank3_seed0"),
+        ("svd", True, 2e-3, "vidon_svd_lse_rank3_seed0_lr0.002"),
+    ],
+)
+def test_training_writes_finite_errors_under_the_expected_name(tmp_path, trunk, use_lse, learning_rate, name):
+    train(make_study(tmp_path), trunk, use_lse, rank=3, seed=0, learning_rate=learning_rate)
 
-    folder = tmp_path / "runs" / f"vidon_{trunk}{'_lse' if use_lse else ''}_rank3_seed0"
+    folder = tmp_path / "runs" / name
     with (folder / "validation.csv").open() as file:
         rows = list(csv.DictReader(file))
+    with (folder / "train.csv").open() as file:
+        train_rows = list(csv.DictReader(file))
     with (folder / "history.csv").open() as file:
         history = list(csv.DictReader(file))
+    settings = json.loads((folder / "settings.json").read_text())
     assert len(rows) == 2 * 3  # validation shots x site counts
-    assert all(math.isfinite(float(row[name])) for row in rows for name in ("error_BR", "error_JY"))
+    assert all(math.isfinite(float(row[column])) for row in rows for column in ("error_BR", "error_JY"))
+    assert {int(row["shot_id"]) for row in train_rows} == {100, 105}  # every fifth training shot
     assert [int(row["update"]) for row in history] == [0, 2, 4]
+    assert all(math.isfinite(float(row["train_error_B"])) for row in history)
+    assert settings["config"]["training"]["learning_rate"] == (learning_rate or 1e-3)
 
 
 def test_learning_rate_warms_up_then_decays_to_the_final_fraction():

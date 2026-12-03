@@ -103,18 +103,18 @@ def run_baselines(config):
         def reconstruct(n_sites, readings):
             return apply_lse(operators[n_sites], readings, torch.zeros(len(readings), dtype=torch.long, device=device))
 
-        return evaluate(reconstruct, fields, "validation").cpu()
+        return evaluate(reconstruct, fields, fields.B["validation"]).cpu()
 
     errors = {
         "mean_map": evaluate(
             lambda n_sites, readings: torch.zeros(len(readings), *fields.mean_map.shape, device=device),
             fields,
-            "validation",
+            fields.B["validation"],
         ),
         "spline": evaluate(
             lambda n_sites, readings: torch.einsum("qm,bmc->bqc", spline[n_sites], readings) + spline_offset[n_sites],
             fields,
-            "validation",
+            fields.B["validation"],
         ),
         "lse": evaluate_lse(np.ones(len(B_train), dtype=bool)),
     }

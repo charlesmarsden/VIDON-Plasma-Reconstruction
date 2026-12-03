@@ -38,7 +38,7 @@ def test_evaluate_scores_withheld_pixels_and_averages_frames_within_each_shot():
     B = torch.randn(2, 3, 48 * 42, 3) * torch.tensor([1.0, 5.0]).view(2, 1, 1, 1)  # shot 1 has 5 times the field
     fields = Fields(full_R, full_Z, torch.zeros(48 * 42, 3), std, {"validation": B}, {})
 
-    errors = evaluate(lambda n_sites, readings: torch.zeros(len(readings), 48 * 42, 3), fields, "validation")
+    errors = evaluate(lambda n_sites, readings: torch.zeros(len(readings), 48 * 42, 3), fields, B)
 
     layouts = [grid_layouts(n_sites, full_R, full_Z) for n_sites in SITE_COUNTS]
     sites = torch.cat([layout[evaluation_shift(len(layout))] for layout in layouts])

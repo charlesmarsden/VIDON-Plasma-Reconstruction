@@ -25,9 +25,15 @@ def learning_rate_factor(update, n_updates, warmup_fraction, final_fraction):
     return final_fraction + (1 - final_fraction) * 0.5 * (1 + math.cos(math.pi * progress))
 
 
-def train(config, trunk, use_lse, rank, seed):
-    """Train a VIDON with a learned or SVD trunk, alone or as a correction added to LSE."""
+def train(config, trunk, use_lse, rank, seed, learning_rate=None):
+    """Train a VIDON with a learned or SVD trunk, alone or as a correction added to LSE.
+
+    learning_rate replaces the one in the configuration and is then part of the name of the run.
+    """
     name = f"vidon_{trunk}{'_lse' if use_lse else ''}_rank{rank}_seed{seed}"
+    if learning_rate is not None:
+        config = {**config, "training": {**config["training"], "learning_rate": learning_rate}}
+        name += f"_lr{learning_rate:g}"
     folder = Path(config["paths"]["runs"]) / name
     if (folder / "validation.csv").exists():
         print(f"{name}: already finished")
@@ -93,11 +99,22 @@ def train(config, trunk, use_lse, rank, seed):
         output_scale=residual_rms,
     ).to(device)
 
-    def reconstruct(n_sites, readings):
+    def reconstruct(n_sites, readings, fold=N_FOLDS):
+        """Reconstruct at the evaluation layout. LSE uses every training shot, or leaves out one fold of them."""
         shift = evaluation_shift(len(layouts[n_sites]))
-        every_shot = torch.full((len(readings),), N_FOLDS, device=device)
-        return model(layouts[n_sites][shift], readings) + lse_estimate(n_sites, shift, readings, every_shot)
+        folds = torch.full((len(readings),), fold, device=device)
+        return model(layouts[n_sites][shift], readings) + lse_estimate(n_sites, shift, readings, folds)
 
+    B_train_fold = B_train[::N_FOLDS].contiguous()  # the training shots of fold 0
+
+    def evaluate_train():
+        """Errors on the training shots of fold 0, scored like the validation shots.
+
+        LSE leaves that fold out, as it does for these shots during training.
+        """
+        return evaluate(lambda n_sites, readings: reconstruct(n_sites, readings, fold=0), fields, B_train_fold)
+
+    versions_path = config["paths"]["processing_versions"]
     settings = config["training"]
     n_updates = settings["n_updates"]
     optimizer = torch.optim.AdamW(
@@ -134,22 +151,39 @@ def train(config, trunk, use_lse, rank, seed):
     start = time.time()
     with (folder / "history.csv").open("w", newline="") as file:
         writer = csv.writer(file)
-        writer.writerow(["update", "learning_rate", "train_loss", "validation_error_B", "validation_error_JY", "minutes"])
+        writer.writerow(
+            [
+                "update",
+                "learning_rate",
+                "train_loss",
+                "train_error_B",
+                "validation_error_B",
+                "validation_error_JY",
+                "minutes",
+            ]
+        )
         for update in range(n_updates + 1):
             # the check at update 0 scores the starting point: the mean map, or LSE for a correction network
             if update % settings["validate_every"] == 0 or update == n_updates:
-                errors = evaluate(reconstruct, fields, "validation")
+                errors = evaluate(reconstruct, fields, fields.B["validation"])
                 error_B, error_JY = errors[..., :3].mean().item(), errors[..., 3].mean().item()
                 if not math.isfinite(error_B):
                     raise RuntimeError(f"{name}: the validation error is not finite at update {update}")
                 if error_B < best_error:
                     best_error = error_B
                     torch.save(model.state_dict(), folder / "best.pt")
+                train_error_B = evaluate_train()[..., :3].mean().item()
                 minutes = (time.time() - start) / 60
                 train_loss = "" if loss is None else loss.item()
-                writer.writerow([update, scheduler.get_last_lr()[0], train_loss, error_B, error_JY, minutes])
+                writer.writerow(
+                    [update, scheduler.get_last_lr()[0], train_loss, train_error_B, error_B, error_JY, minutes]
+                )
                 file.flush()
-                print(f"update {update}: validation B {error_B:.4f}, JY {error_JY:.4f}, {minutes:.1f} min", flush=True)
+                print(
+                    f"update {update}: train B {train_error_B:.4f}, validation B {error_B:.4f}, JY {error_JY:.4f}, "
+                    f"{minutes:.1f} min",
+                    flush=True,
+                )
             if update == n_updates:
                 break
 
@@ -169,5 +203,7 @@ def train(config, trunk, use_lse, rank, seed):
             scheduler.step()
 
     model.load_state_dict(torch.load(folder / "best.pt"))
-    errors = evaluate(reconstruct, fields, "validation")
-    save_errors(folder / "validation.csv", errors, fields.shot_ids["validation"], config["paths"]["processing_versions"])
+    save_errors(folder / "train.csv", evaluate_train(), fields.shot_ids["train"][::N_FOLDS], versions_path)
+    # written last: this file marks the run as finished
+    errors = evaluate(reconstruct, fields, fields.B["validation"])
+    save_errors(folder / "validation.csv", errors, fields.shot_ids["validation"], versions_path)
