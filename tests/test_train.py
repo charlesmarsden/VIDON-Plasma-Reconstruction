@@ -39,6 +39,7 @@ def make_study(folder):
             "n_updates": 4,
             "batch_size": 6,
             "learning_rate": 1e-3,
+            "gradient_clip_norm": 1.0,
             "weight_decay": 1e-4,
             "warmup_fraction": 0.5,
             "final_learning_rate_fraction": 0.01,

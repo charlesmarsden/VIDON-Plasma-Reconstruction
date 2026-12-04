@@ -199,6 +199,8 @@ def train(config, trunk, use_lse, rank, seed, learning_rate=None):
                 loss = loss + (prediction - target).square().mean() / len(SITE_COUNTS)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
+            # healthy gradient norms are ~0.2; clipping only touches the spikes that killed the first runs
+            torch.nn.utils.clip_grad_norm_(model.parameters(), settings["gradient_clip_norm"])
             optimizer.step()
             scheduler.step()
 
