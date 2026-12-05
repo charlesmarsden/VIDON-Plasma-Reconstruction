@@ -19,13 +19,16 @@ from .data import (
     save_splits,
     split_shots,
 )
+from .decomposition import run_decomposition
 from .metrics import summarize
 from .train import train
 
 
 def main():
     parser = argparse.ArgumentParser(prog="python -m flare_reconstruction")
-    parser.add_argument("command", choices=["split", "label", "audit", "cache", "baselines", "train", "summarize"])
+    parser.add_argument(
+        "command", choices=["split", "label", "audit", "cache", "baselines", "train", "decompose", "summarize"]
+    )
     parser.add_argument("--config", default="configs/study.yaml")
     parser.add_argument(
         "--trunk",
@@ -65,6 +68,8 @@ def main():
         run_baselines(config)
     elif arguments.command == "train":
         train(config, arguments.trunk, arguments.lse, arguments.rank, arguments.seed, arguments.learning_rate)
+    elif arguments.command == "decompose":
+        run_decomposition(config)
     else:
         summarize(config["paths"]["runs"])
 
