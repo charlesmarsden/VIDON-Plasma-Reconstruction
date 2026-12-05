@@ -72,6 +72,7 @@ def test_training_writes_finite_errors_under_the_expected_name(tmp_path, trunk, 
     assert {int(row["shot_id"]) for row in train_rows} == {100, 105}  # every fifth training shot
     assert [int(row["update"]) for row in history] == [0, 2, 4]
     assert all(math.isfinite(float(row["train_error_B"])) for row in history)
+    assert all(float(row["largest_gradient_norm"]) > 0 for row in history[1:])  # no update comes before the first row
     assert settings["config"]["training"]["learning_rate"] == (learning_rate or 1e-3)
 
 

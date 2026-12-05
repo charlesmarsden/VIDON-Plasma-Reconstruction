@@ -150,6 +150,7 @@ def train(config, trunk, use_lse, rank, seed, learning_rate=None):
 
     best_error = math.inf
     loss = None
+    largest_gradient_norm = torch.zeros((), device=device)  # before clipping, since the previous check
     start = time.time()
     with (folder / "history.csv").open("w", newline="") as file:
         writer = csv.writer(file)
@@ -158,6 +159,7 @@ def train(config, trunk, use_lse, rank, seed, learning_rate=None):
                 "update",
                 "learning_rate",
                 "train_loss",
+                "largest_gradient_norm",
                 "train_error_B",
                 "validation_error_B",
                 "validation_error_JY",
@@ -177,8 +179,19 @@ def train(config, trunk, use_lse, rank, seed, learning_rate=None):
                 train_error_B = evaluate_train()[..., :3].mean().item()
                 minutes = (time.time() - start) / 60
                 train_loss = "" if loss is None else loss.item()
+                gradient_norm = "" if loss is None else largest_gradient_norm.item()
+                largest_gradient_norm = torch.zeros((), device=device)
                 writer.writerow(
-                    [update, scheduler.get_last_lr()[0], train_loss, train_error_B, error_B, error_JY, minutes]
+                    [
+                        update,
+                        scheduler.get_last_lr()[0],
+                        train_loss,
+                        gradient_norm,
+                        train_error_B,
+                        error_B,
+                        error_JY,
+                        minutes,
+                    ]
                 )
                 file.flush()
                 print(
@@ -201,8 +214,9 @@ def train(config, trunk, use_lse, rank, seed, learning_rate=None):
                 loss = loss + (prediction - target).square().mean() / len(SITE_COUNTS)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
-            # healthy gradient norms are ~0.2; clipping only touches the spikes that killed the first runs
-            torch.nn.utils.clip_grad_norm_(model.parameters(), settings["gradient_clip_norm"])
+            # whether gradient spikes made the first runs collapse is not confirmed, so the norm is recorded
+            gradient_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), settings["gradient_clip_norm"])
+            largest_gradient_norm = torch.maximum(largest_gradient_norm, gradient_norm)
             optimizer.step()
             scheduler.step()
 
