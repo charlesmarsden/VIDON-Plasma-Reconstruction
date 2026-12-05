@@ -70,23 +70,30 @@ def compute_spline_operator(coordinates, sites):
     return RBFInterpolator(coordinates[sites], np.eye(len(sites)), kernel="thin_plate_spline")(coordinates)
 
 
+def spline_estimate(fields, sites):
+    """The thin-plate spline through normalized readings [batch, n_sites, component] at the sites (pixel indices).
+
+    Returns a function of the readings that gives the normalized field [batch, pixel, component].
+    """
+    sites = torch.as_tensor(sites).cpu().numpy()
+    coordinates = torch.cartesian_prod(fields.R, fields.Z).cpu().numpy().astype(np.float64)  # [pixel, 2], cm
+    operator = compute_spline_operator(coordinates, sites)
+    operator = torch.tensor(operator, dtype=torch.float32, device=fields.std.device)
+    # the spline is fitted to the readings in gauss, which adds this constant map in normalized units
+    offset = (operator @ fields.mean_map[sites] - fields.mean_map) / fields.std
+    return lambda readings: torch.einsum("qm,bmc->bqc", operator, readings) + offset
+
+
 def run_baselines(config):
     """Score the mean map, the thin-plate spline, LSE and LSE per processing version on the validation shots."""
     fields = load_fields(config, get_device())
     device = fields.std.device
     B_train = fields.B["train"].cpu().numpy()
-    coordinates = torch.cartesian_prod(fields.R, fields.Z).cpu().numpy().astype(np.float64)  # [pixel, 2], cm
     sites = {}
     for n_sites in SITE_COUNTS:
         layouts = grid_layouts(n_sites, fields.R, fields.Z)
         sites[n_sites] = layouts[evaluation_shift(len(layouts))].cpu().numpy()
-
-    spline, spline_offset = {}, {}
-    for n_sites in SITE_COUNTS:
-        operator = compute_spline_operator(coordinates, sites[n_sites])
-        spline[n_sites] = torch.tensor(operator, dtype=torch.float32, device=device)
-        # the spline is fitted to the readings in gauss, which adds this constant map in normalized units
-        spline_offset[n_sites] = (spline[n_sites] @ fields.mean_map[sites[n_sites]] - fields.mean_map) / fields.std
+    spline = {n_sites: spline_estimate(fields, sites[n_sites]) for n_sites in SITE_COUNTS}
 
     def evaluate_lse(train_shots):
         """Validation errors of LSE whose covariance comes from the selected training shots."""
@@ -112,7 +119,7 @@ def run_baselines(config):
             fields.B["validation"],
         ),
         "spline": evaluate(
-            lambda n_sites, readings: torch.einsum("qm,bmc->bqc", spline[n_sites], readings) + spline_offset[n_sites],
+            lambda n_sites, readings: spline[n_sites](readings),
             fields,
             fields.B["validation"],
         ),

@@ -29,7 +29,6 @@ added to LSE these are zero coefficients.
 """
 
 import csv
-import json
 import math
 from pathlib import Path
 
@@ -37,8 +36,8 @@ import torch
 
 from .baselines import N_FOLDS, apply_lse, compute_covariances, compute_lse_operators
 from .data import get_device, load_fields
-from .models import VIDON
 from .sites import SITE_COUNTS, evaluation_shift, grid_layouts
+from .train import load_network
 
 ERROR_NAMES = ("total_error", "trunk_error", "branch_error", "lse_branch_error")
 MODE_NAMES = ("mode_error", "mode_base", "mode_lse")
@@ -119,18 +118,9 @@ def run_decomposition(config):
         folder = checkpoint.parent
         if not (folder / "validation.csv").exists():  # the run is still training
             continue
-        settings = json.loads((folder / "settings.json").read_text())
+        model, settings = load_network(folder, n_pixels, device)
         if settings["trunk"] == "attention":  # its output is not a product with a trunk, so it has no trunk space
             continue
-        model = VIDON(
-            coordinates=torch.zeros(n_pixels, 2),
-            rank=settings["rank"],
-            n_heads=settings["config"]["model"]["n_heads"],
-            width=settings["config"]["model"]["width"],
-            modes=torch.zeros(n_pixels, settings["rank"]) if settings["trunk"] == "svd" else None,
-        ).to(device)
-        # the checkpoint also holds the coordinates, the modes and the output scale
-        model.load_state_dict(torch.load(checkpoint, map_location=device))
         basis = trunk_space(model)
         operators = {
             n_sites: torch.tensor(

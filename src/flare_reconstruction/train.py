@@ -82,6 +82,22 @@ def learning_rate_factor(update, n_updates, warmup_fraction, final_fraction):
     return final_fraction + (1 - final_fraction) * 0.5 * (1 + math.cos(math.pi * progress))
 
 
+def load_network(folder, n_pixels, device):
+    """The network of a finished run with its best weights, and the settings of the run."""
+    settings = json.loads((Path(folder) / "settings.json").read_text())
+    model = VIDON(
+        coordinates=torch.zeros(n_pixels, 2),
+        rank=settings["rank"],
+        n_heads=settings["config"]["model"]["n_heads"],
+        width=settings["config"]["model"]["width"],
+        modes=torch.zeros(n_pixels, settings["rank"]) if settings["trunk"] == "svd" else None,
+        attention=settings["trunk"] == "attention",
+    ).to(device)
+    # the checkpoint also holds the coordinates, the modes, the position encoding and the output scale
+    model.load_state_dict(torch.load(Path(folder) / "best.pt", map_location=device))
+    return model, settings
+
+
 def train(
     config,
     trunk,

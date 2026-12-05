@@ -4,6 +4,7 @@ paths:
   runs: runs
   splits: results/manifests/splits.json
   processing_versions: results/manifests/processing_versions.json
+  tables: results/tables
   audit_report: docs/data_audit.md
   audit_figure: docs/data_audit.png
 

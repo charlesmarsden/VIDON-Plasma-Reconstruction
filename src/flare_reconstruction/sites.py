@@ -2,8 +2,25 @@
 
 import torch
 
-SITE_COUNTS = (20, 50, 100)
-GRID_SHAPES = {20: (5, 4), 50: (10, 5), 100: (10, 10)}  # site count -> (rows along R, columns along Z)
+SITE_COUNTS = (20, 50, 100)  # the site counts of the study
+# site count -> (rows along R, columns along Z). The counts outside the study only serve to see how the
+# error of LSE falls with the number of sites.
+GRID_SHAPES = {
+    12: (4, 3),
+    20: (5, 4),
+    24: (6, 4),
+    30: (6, 5),
+    40: (8, 5),
+    50: (10, 5),
+    60: (10, 6),
+    70: (10, 7),
+    80: (10, 8),
+    90: (10, 9),
+    100: (10, 10),
+    130: (10, 13),
+    156: (12, 13),
+    208: (16, 13),
+}
 SHAFT_Z_CM = torch.arange(-18.0, 19.0, 3.0)  # the 13 probe shafts used as site columns
 
 

@@ -8,6 +8,7 @@ from pathlib import Path
 
 import yaml
 
+from .analysis import run_analysis
 from .audit import run_audit
 from .baselines import run_baselines
 from .data import (
@@ -27,7 +28,8 @@ from .train import train
 def main():
     parser = argparse.ArgumentParser(prog="python -m flare_reconstruction")
     parser.add_argument(
-        "command", choices=["split", "label", "audit", "cache", "baselines", "train", "decompose", "summarize"]
+        "command",
+        choices=["split", "label", "audit", "cache", "baselines", "train", "decompose", "analyze", "summarize"],
     )
     parser.add_argument("--config", default="configs/study.yaml")
     parser.add_argument(
@@ -82,6 +84,8 @@ def main():
         )
     elif arguments.command == "decompose":
         run_decomposition(config)
+    elif arguments.command == "analyze":
+        run_analysis(config)
     else:
         summarize(config["paths"]["runs"])
 
