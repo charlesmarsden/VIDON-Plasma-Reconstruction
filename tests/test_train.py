@@ -53,6 +53,7 @@ def make_study(folder):
     [
         ("learned", False, None, "vidon_learned_rank3_seed0"),
         ("svd", True, 2e-3, "vidon_svd_lse_rank3_seed0_lr0.002"),
+        ("attention", True, None, "vidon_attention_lse_rank3_seed0"),
     ],
 )
 def test_training_writes_finite_errors_under_the_expected_name(tmp_path, trunk, use_lse, learning_rate, name):

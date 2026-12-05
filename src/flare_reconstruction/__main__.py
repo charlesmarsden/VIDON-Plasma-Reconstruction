@@ -27,8 +27,15 @@ def main():
     parser = argparse.ArgumentParser(prog="python -m flare_reconstruction")
     parser.add_argument("command", choices=["split", "label", "audit", "cache", "baselines", "train", "summarize"])
     parser.add_argument("--config", default="configs/study.yaml")
-    parser.add_argument("--trunk", choices=["learned", "svd"], default="learned", help="train: kind of trunk")
-    parser.add_argument("--rank", type=int, default=64, help="train: number of spatial functions")
+    parser.add_argument(
+        "--trunk",
+        choices=["learned", "svd", "attention"],
+        default="learned",
+        help="train: kind of trunk, or attention for the attention decoder in place of a trunk",
+    )
+    parser.add_argument(
+        "--rank", type=int, default=64, help="train: number of spatial functions, or of latent tokens with attention"
+    )
     parser.add_argument("--lse", action="store_true", help="train: the network is a correction added to LSE")
     parser.add_argument("--seed", type=int, default=0, help="train: random seed")
     parser.add_argument("--learning-rate", type=float, help="train: replaces the learning rate of the configuration")

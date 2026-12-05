@@ -28,6 +28,7 @@ def learning_rate_factor(update, n_updates, warmup_fraction, final_fraction):
 def train(config, trunk, use_lse, rank, seed, learning_rate=None):
     """Train a VIDON with a learned or SVD trunk, alone or as a correction added to LSE.
 
+    The trunk "attention" trains the VIDON whose branch gives `rank` latent tokens to an attention decoder.
     learning_rate replaces the one in the configuration and is then part of the name of the run.
     """
     name = f"vidon_{trunk}{'_lse' if use_lse else ''}_rank{rank}_seed{seed}"
@@ -97,6 +98,7 @@ def train(config, trunk, use_lse, rank, seed, learning_rate=None):
         width=config["model"]["width"],
         modes=modes,
         output_scale=residual_rms,
+        attention=trunk == "attention",
     ).to(device)
 
     def reconstruct(n_sites, readings, fold=N_FOLDS):
