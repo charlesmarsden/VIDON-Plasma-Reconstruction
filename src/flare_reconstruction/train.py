@@ -1,4 +1,4 @@
-"""Train one network on the value loss and score it on the validation shots."""
+"""Train one network and score it on the validation shots."""
 
 import csv
 import json
@@ -13,7 +13,64 @@ from .baselines import N_FOLDS, apply_lse, compute_covariances, compute_lse_oper
 from .data import get_device, load_fields
 from .metrics import evaluate, save_errors
 from .models import VIDON
+from .operators import compute_current_density, compute_divergence, derivative
 from .sites import SITE_COUNTS, evaluation_shift, grid_layouts
+
+LOSS_TERMS = {"gradient": "S", "divergence": "D", "current": "A"}  # term -> its letter in the name of a run
+
+
+def derive(B, R, Z):
+    """Gradients, toroidal current density and reduced divergence of fields B [..., pixel, component] in gauss.
+
+    Returns the gradients along R [..., component, R - 2, Z] and along Z [..., component, R, Z - 2], and the
+    current density and the divergence [..., R - 2, Z - 2]. R and Z are in cm. The loss terms are ratios of
+    these fields to their variances, so the units do not matter.
+    """
+    grid = B.unflatten(-2, (len(R), len(Z))).movedim(-1, -3)  # [..., component, R, Z]
+    BR, BZ = grid[..., 0, :, :], grid[..., 1, :, :]
+    return {
+        "gradient_R": derivative(grid, R, axis=-2),
+        "gradient_Z": derivative(grid, Z, axis=-1),
+        "current": compute_current_density(BR, BZ, R, Z),
+        "divergence": compute_divergence(BR, BZ, R, Z),
+    }
+
+
+def derived_variances(B, mean_map, std, R, Z):
+    """Variance of each field of derive() over the grid and the frames of normalized B [frame, pixel, component].
+
+    The gradients have one variance per component.
+    """
+    sums = {}
+    for frames in B.split(2048):
+        for name, values in derive(mean_map + std * frames, R, Z).items():
+            moments = torch.stack([values.mean(dim=(-2, -1)), values.square().mean(dim=(-2, -1))])
+            # single precision is only enough for the mean within one frame, so the frames are added in double
+            sums[name] = sums.get(name, 0) + moments.cpu().double().sum(dim=1)
+    return {name: (total[1] / len(B) - (total[0] / len(B)) ** 2).float().to(B.device) for name, total in sums.items()}
+
+
+def relative_errors(prediction, target, variances, R, Z):
+    """The loss terms other than the value loss, for fields [batch, pixel, component] in gauss.
+
+    Each is a mean squared error divided by the training variance of the field it measures: the six
+    gradients, the current density, and the divergence. The error of the divergence is the divergence of
+    the prediction itself, so a perfect prediction scores zero on it only if the target has no divergence.
+    """
+    predicted, reference = derive(prediction, R, Z), derive(target, R, Z)
+
+    def relative(name, error):
+        return (error.square() / variances[name][..., None, None]).mean()
+
+    return {
+        "gradient": (
+            relative("gradient_R", predicted["gradient_R"] - reference["gradient_R"])
+            + relative("gradient_Z", predicted["gradient_Z"] - reference["gradient_Z"])
+        )
+        / 2,
+        "divergence": relative("divergence", predicted["divergence"]),
+        "current": relative("current", predicted["current"] - reference["current"]),
+    }
 
 
 def learning_rate_factor(update, n_updates, warmup_fraction, final_fraction):
@@ -25,16 +82,30 @@ def learning_rate_factor(update, n_updates, warmup_fraction, final_fraction):
     return final_fraction + (1 - final_fraction) * 0.5 * (1 + math.cos(math.pi * progress))
 
 
-def train(config, trunk, use_lse, rank, seed, learning_rate=None):
+def train(
+    config,
+    trunk,
+    use_lse,
+    rank,
+    seed,
+    learning_rate=None,
+    gradient_weight=0.0,
+    divergence_weight=0.0,
+    current_weight=0.0,
+):
     """Train a VIDON with a learned or SVD trunk, alone or as a correction added to LSE.
 
     The trunk "attention" trains the VIDON whose branch gives `rank` latent tokens to an attention decoder.
     learning_rate replaces the one in the configuration and is then part of the name of the run.
+    The loss is the value loss plus the terms of relative_errors() times their weights. A term with a
+    weight is part of the name of the run, as S, D or A followed by the weight.
     """
+    weights = {"gradient": gradient_weight, "divergence": divergence_weight, "current": current_weight}
     name = f"vidon_{trunk}{'_lse' if use_lse else ''}_rank{rank}_seed{seed}"
     if learning_rate is not None:
         config = {**config, "training": {**config["training"], "learning_rate": learning_rate}}
         name += f"_lr{learning_rate:g}"
+    name += "".join(f"_{LOSS_TERMS[term]}{weight:g}" for term, weight in weights.items() if weight)
     folder = Path(config["paths"]["runs"]) / name
     if (folder / "validation.csv").exists():
         print(f"{name}: already finished")
@@ -48,6 +119,9 @@ def train(config, trunk, use_lse, rank, seed, learning_rate=None):
     B_train = fields.B["train"]
     n_shots, n_times, n_pixels, _ = B_train.shape
     layouts = {n_sites: grid_layouts(n_sites, fields.R, fields.Z) for n_sites in SITE_COUNTS}
+    variances = None  # of the fields that the loss terms measure, over the training frames
+    if any(weights.values()):
+        variances = derived_variances(B_train.flatten(0, 1), fields.mean_map, fields.std, fields.R, fields.Z)
 
     operators = {}  # site count -> [shift, fold, 3 x pixel, 3 x n_sites]
     if use_lse:
@@ -140,6 +214,8 @@ def train(config, trunk, use_lse, rank, seed, learning_rate=None):
         "seed": seed,
         "n_parameters": sum(parameter.numel() for parameter in model.parameters()),
         "output_scale": residual_rms,
+        "loss_weights": weights,
+        "loss_variances": variances and {name: variance.tolist() for name, variance in variances.items()},
         "device": str(device),
         "torch": torch.__version__,
         "commit": commit,
@@ -211,7 +287,17 @@ def train(config, trunk, use_lse, rank, seed, learning_rate=None):
                 target = B_train[shot_index, frame_index]
                 readings = target[:, sites]
                 prediction = model(sites, readings) + lse_estimate(n_sites, shift, readings, shot_index % N_FOLDS)
-                loss = loss + (prediction - target).square().mean() / len(SITE_COUNTS)
+                group_loss = (prediction - target).square().mean()
+                if variances is not None:
+                    terms = relative_errors(
+                        fields.mean_map + fields.std * prediction,
+                        fields.mean_map + fields.std * target,
+                        variances,
+                        fields.R,
+                        fields.Z,
+                    )
+                    group_loss = group_loss + sum(weights[term] * terms[term] for term in weights)
+                loss = loss + group_loss / len(SITE_COUNTS)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             # whether gradient spikes made the first runs collapse is not confirmed, so the norm is recorded

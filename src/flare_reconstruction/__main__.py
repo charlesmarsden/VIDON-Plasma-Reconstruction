@@ -42,6 +42,8 @@ def main():
     parser.add_argument("--lse", action="store_true", help="train: the network is a correction added to LSE")
     parser.add_argument("--seed", type=int, default=0, help="train: random seed")
     parser.add_argument("--learning-rate", type=float, help="train: replaces the learning rate of the configuration")
+    for term in ("gradient", "divergence", "current"):
+        parser.add_argument(f"--{term}-weight", type=float, default=0.0, help=f"train: weight of the {term} loss term")
     arguments = parser.parse_args()
 
     config = yaml.safe_load(Path(arguments.config).read_text())
@@ -67,7 +69,17 @@ def main():
     elif arguments.command == "baselines":
         run_baselines(config)
     elif arguments.command == "train":
-        train(config, arguments.trunk, arguments.lse, arguments.rank, arguments.seed, arguments.learning_rate)
+        train(
+            config,
+            arguments.trunk,
+            arguments.lse,
+            arguments.rank,
+            arguments.seed,
+            arguments.learning_rate,
+            arguments.gradient_weight,
+            arguments.divergence_weight,
+            arguments.current_weight,
+        )
     elif arguments.command == "decompose":
         run_decomposition(config)
     else:

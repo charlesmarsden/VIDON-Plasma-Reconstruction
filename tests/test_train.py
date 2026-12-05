@@ -4,9 +4,11 @@ import math
 
 import numpy as np
 import pytest
+import torch
 
 from flare_reconstruction.data import save_splits
-from flare_reconstruction.train import learning_rate_factor, train
+from flare_reconstruction.operators import MU_0
+from flare_reconstruction.train import derive, derived_variances, learning_rate_factor, relative_errors, train
 
 
 def make_study(folder):
@@ -83,3 +85,54 @@ def test_learning_rate_warms_up_then_decays_to_the_final_fraction():
     assert factors[9] == factors[10] == 1.0
     assert all(later < earlier for earlier, later in zip(factors[10:], factors[11:]))
     assert factors[-1] == pytest.approx(0.01, abs=1e-3)
+
+
+R = 64 + 0.5 * torch.arange(6)
+Z = torch.arange(-2.0, 3.0)
+R_grid, Z_grid = torch.meshgrid(R, Z, indexing="ij")
+
+
+def make_frame(BR, BZ, BY):
+    return torch.stack([BR, BZ, BY], dim=-1).reshape(1, 30, 3)
+
+
+def test_loss_terms_see_gradients_current_and_divergence_but_not_offsets():
+    variances = {
+        "gradient_R": torch.ones(3),
+        "gradient_Z": torch.ones(3),
+        "current": torch.tensor(1 / MU_0**2),  # the current density is the curl divided by mu_0
+        "divergence": torch.tensor(1.0),
+    }
+    target = make_frame(2 * R_grid, -4 * Z_grid, 7 * R_grid * Z_grid)  # BR = k R with BZ = -2 k Z has no divergence
+
+    offset = relative_errors(target + torch.tensor([0.0, 3.0, 5.0]), target, variances, R, Z)
+    assert all(value < 1e-6 for value in offset.values())
+
+    # an error of BR = a Z and BZ = b R has the curl a - b, the gradients a and b, and the divergence a Z / R
+    a, b = 3.0, 1.0
+    sheared = relative_errors(target + make_frame(a * Z_grid, b * R_grid, 0 * R_grid), target, variances, R, Z)
+    assert sheared["current"].item() == pytest.approx((a - b) ** 2, rel=1e-3)
+    assert sheared["gradient"].item() == pytest.approx((a**2 + b**2) / 6, rel=1e-3)  # two of the six gradients
+    expected = (a * Z_grid / R_grid)[1:-1, 1:-1].square().mean().item()
+    assert sheared["divergence"].item() == pytest.approx(expected, rel=1e-2)
+
+
+def test_variances_of_the_derived_fields_are_taken_over_frames_and_grid():
+    torch.manual_seed(0)
+    B, mean_map, std = torch.randn(7, 30, 3), torch.randn(30, 3), torch.tensor([2.0, 3.0, 0.5])
+
+    variances = derived_variances(B, mean_map, std, R, Z)
+
+    fields = derive(mean_map + std * B, R, Z)
+    assert torch.allclose(variances["gradient_Z"], fields["gradient_Z"].var(dim=(0, 2, 3), unbiased=False), rtol=1e-4)
+    assert torch.allclose(variances["divergence"], fields["divergence"].var(unbiased=False), rtol=1e-4)
+
+
+def test_loss_terms_are_part_of_the_name_and_the_settings_of_a_run(tmp_path):
+    train(make_study(tmp_path), "learned", False, rank=3, seed=0, gradient_weight=1.0, current_weight=0.3)
+
+    folder = tmp_path / "runs" / "vidon_learned_rank3_seed0_S1_A0.3"
+    settings = json.loads((folder / "settings.json").read_text())
+    assert (folder / "validation.csv").exists()
+    assert settings["loss_weights"] == {"gradient": 1.0, "divergence": 0.0, "current": 0.3}
+    assert len(settings["loss_variances"]["gradient_R"]) == 3
