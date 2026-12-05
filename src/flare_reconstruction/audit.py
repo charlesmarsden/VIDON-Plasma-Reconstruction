@@ -8,6 +8,7 @@ import numpy as np
 
 from .data import CHANNELS, frame_times, load_shot, load_splits
 from .operators import METERS_PER_CM, TESLA_PER_GAUSS, compute_current_density, compute_divergence, derivative
+from .plotting import plot_prettier
 
 JY_TOLERANCE = 1e-3  # MA/m^2, largest accepted RMS of stored JY plus JY from B
 
@@ -27,6 +28,7 @@ def rms(values):
 
 def plot_example(shot, frame, path):
     """Plot the three field components, both currents and the divergence for one frame."""
+    plot_prettier()
     JY_from_B, divergence = compute_reference_fields(shot)
     interior_R, interior_Z = shot.R[1:-1], shot.Z[1:-1]
     JY_limit = np.abs(shot.JY[frame]).max()
