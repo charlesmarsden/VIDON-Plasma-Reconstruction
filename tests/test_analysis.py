@@ -53,7 +53,7 @@ def test_analysis_writes_its_tables_for_the_baselines_and_the_networks(tmp_path)
     config = make_study(tmp_path)
     config["paths"]["tables"] = str(tmp_path / "tables")
     run_baselines(config)
-    train(config, "learned", True, rank=3, seed=0)
+    train(config, "svd", True, rank=3, seed=0)
     train(config, "attention", False, rank=3, seed=0)
 
     run_analysis(config)
@@ -62,7 +62,7 @@ def test_analysis_writes_its_tables_for_the_baselines_and_the_networks(tmp_path)
         with (tmp_path / "tables" / name).open() as file:
             return list(csv.DictReader(file))
 
-    networks = ["vidon_attention_rank3_seed0", "vidon_learned_lse_rank3_seed0"]
+    networks = ["vidon_attention_rank3_seed0", "vidon_svd_lse_rank3_seed0"]
     distance = read("error_by_distance.csv")
     assert sorted({row["run"] for row in distance}) == sorted(["mean_map", "spline", "lse", *networks])
     for run in ("spline", *networks):

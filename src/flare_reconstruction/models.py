@@ -78,8 +78,11 @@ class VIDON(nn.Module):
         self.branch = mlp(n_heads * width, rank * (token_width if attention else 3), width)
         self.trunk = mlp(2, rank, width, n_hidden=3) if modes is None and not attention else None
         self.decoder = AttentionDecoder(coordinates, token_width, width, n_heads) if attention else None
-        # the output starts at zero, so a network added to another estimate starts as that estimate
-        last_layer = self.decoder.output if attention else self.branch[-1]
+        self.zero_output()
+
+    def zero_output(self):
+        """Set the last layer to zero, so a network added to another estimate starts as that estimate."""
+        last_layer = self.branch[-1] if self.decoder is None else self.decoder.output
         nn.init.zeros_(last_layer.weight)
         nn.init.zeros_(last_layer.bias)
 

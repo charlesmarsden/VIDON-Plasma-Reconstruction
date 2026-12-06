@@ -6,7 +6,9 @@ import numpy as np
 import pytest
 import torch
 
+from flare_reconstruction.baselines import run_baselines
 from flare_reconstruction.data import save_splits
+from flare_reconstruction.metrics import ERROR_NAMES, mean_error, read_errors
 from flare_reconstruction.operators import MU_0
 from flare_reconstruction.train import derive, derived_variances, learning_rate_factor, relative_errors, train
 
@@ -55,7 +57,7 @@ def make_study(folder):
     [
         ("learned", False, None, "vidon_learned_rank3_seed0"),
         ("svd", True, 2e-3, "vidon_svd_lse_rank3_seed0_lr0.002"),
-        ("attention", True, None, "vidon_attention_lse_rank3_seed0"),
+        ("attention", False, None, "vidon_attention_rank3_seed0"),
     ],
 )
 def test_training_writes_finite_errors_under_the_expected_name(tmp_path, trunk, use_lse, learning_rate, name):
@@ -76,6 +78,28 @@ def test_training_writes_finite_errors_under_the_expected_name(tmp_path, trunk, 
     assert all(math.isfinite(float(row["train_error_B"])) for row in history)
     assert all(float(row["largest_gradient_norm"]) > 0 for row in history[1:])  # no update comes before the first row
     assert settings["config"]["training"]["learning_rate"] == (learning_rate or 1e-3)
+
+
+@pytest.mark.parametrize("trunk, marked", [("learned", "trunk.0.bias"), ("attention", "decoder.query.bias")])
+def test_network_added_to_lse_starts_from_the_run_without_lse_and_as_lse(tmp_path, trunk, marked):
+    config = make_study(tmp_path)
+    plain, folder = (tmp_path / "runs" / f"vidon_{trunk}{lse}_rank3_seed0" for lse in ("", "_lse"))
+    with pytest.raises(FileNotFoundError, match=plain.name):
+        train(config, trunk, True, rank=3, seed=0)
+
+    train(config, trunk, False, rank=3, seed=0)
+    state = torch.load(plain / "best.pt")
+    state[marked] += 5.0  # marks these weights: a fresh network of the same seed is otherwise as close
+    torch.save(state, plain / "best.pt")
+    train(config, trunk, True, rank=3, seed=0)
+    run_baselines(config)
+
+    with (folder / "history.csv").open() as file:
+        start = next(csv.DictReader(file))
+    lse_error = mean_error(read_errors(tmp_path / "runs" / "lse" / "validation.csv"), ERROR_NAMES[:3])
+    assert torch.allclose(torch.load(folder / "best.pt")[marked], state[marked], atol=0.1)
+    assert float(start["validation_error_B"]) == pytest.approx(lse_error, rel=1e-5)
+    assert json.loads((folder / "settings.json").read_text())["initial_weights"] == plain.name
 
 
 def test_learning_rate_warms_up_then_decays_to_the_final_fraction():

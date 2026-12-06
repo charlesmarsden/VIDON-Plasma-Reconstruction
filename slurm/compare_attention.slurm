@@ -4,9 +4,9 @@
 #
 # Submit from the repository root:   sbatch slurm/compare_attention.slurm
 #
-# The two runs train at the same time on one GPU. A training run that has finished is skipped, so the
-# job can be submitted again if it fails or runs out of time. A run that was cut off starts again from
-# the beginning.
+# The network added to LSE starts from the weights of the other, so it trains after it. A training run
+# that has finished is skipped, so the job can be submitted again if it fails or runs out of time. A run
+# that was cut off starts again from the beginning.
 #SBATCH --job-name=compare-attention
 #SBATCH --output=runs/logs/%x-%j.out
 #SBATCH --nodes=1
@@ -18,6 +18,5 @@
 #SBATCH --time=10:00:00
 #SBATCH -A pppl
 
-exec bash slurm/run_together.sh \
-  "train --trunk attention --rank 64" \
-  "train --trunk attention --rank 64 --lse"
+bash slurm/run_together.sh "train --trunk attention --rank 64" &&
+  exec bash slurm/run_together.sh "train --trunk attention --rank 64 --lse"
