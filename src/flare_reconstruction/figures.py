@@ -1,15 +1,16 @@
 """The figures of the study, drawn from the files that the other commands wrote.
 
 error_by_sensor_count.png field and current errors of the methods against the number of sites
+rank_curve.png            field error against the rank, for the networks with a trunk
 trunk_and_branch.png      trunk and branch errors of the networks with a trunk
 error_by_distance.png     field error against the distance to the nearest site
 loss_conditions.png       field against current error under the loss conditions and the weights of one term
 example_maps.png          one validation frame: the reference, the spline, LSE and the best network
 example_maps_vidon.png    the same frame with VIDON before the best network, and without BY
 
-All errors are on the validation shots. Runs that differ only in the seed are averaged, and the bars in
-the first figure are the standard deviation between the seeds. The figures call the sites sensors, the word
-of the VIDON paper (arXiv:2205.11404).
+All errors are on the validation shots; the first, second and fifth can also be drawn for the test shots.
+Runs that differ only in the seed are averaged, and the bars in the first figure are the standard deviation
+between the seeds. The figures call the sites sensors, the word of the VIDON paper (arXiv:2205.11404).
 """
 
 import collections
@@ -49,8 +50,12 @@ def run_name(kind, rank):
 
 
 def style(kind):
-    """The same color for a method in every figure, and dashed lines for the methods without a network."""
-    return {"color": COLORS[kind], "linestyle": "-" if kind.startswith("vidon") else "--", "label": LABELS[kind]}
+    """The same color for a method in every figure. Dashed: no network. Dotted: a fixed SVD trunk.
+
+    A dotted line lets a line that it lies on show through, as LSE+VIDON does under LSE+SVD-VIDON.
+    """
+    linestyle = "--" if not kind.startswith("vidon") else ":" if "svd" in kind else "-"
+    return {"color": COLORS[kind], "linestyle": linestyle, "label": LABELS[kind]}
 
 
 def save(figure, path):
@@ -75,6 +80,32 @@ def plot_error_by_sensor_count(groups, rank, path):
         axis.set_xticks(SITE_COUNTS, labels=SITE_COUNTS, minor=False)
         axis.xaxis.set_minor_locator(plt.NullLocator())
     axes[1].legend(fontsize=8, frameon=False, loc="center left", bbox_to_anchor=(1, 0.5))
+    save(figure, path)
+
+
+def plot_rank_curve(groups, path):
+    """Field error against the rank for the networks with a trunk, with LSE and LSE per version as lines across."""
+    kinds = [kind for kind in LABELS if kind.startswith("vidon") and "attention" not in kind]
+    matches = [re.fullmatch(r"(.+)_rank(\d+)", name) for name in groups]
+    ranks = sorted({int(match[2]) for match in matches if match and match[1] in kinds})
+    figure, axes = plt.subplots(1, len(SITE_COUNTS), figsize=(13, 4), sharey=True, layout="constrained")
+    for axis, n_sites in zip(axes, SITE_COUNTS):
+
+        def error(name):
+            return mean_error(sum(map(read_errors, groups[name]), []), ERROR_NAMES[:3], "n_sites", n_sites)
+
+        for kind in ("lse", "lse_per_version"):
+            if kind in groups:
+                axis.axhline(error(kind), **style(kind))
+        for kind in kinds:
+            trained = [rank for rank in ranks if run_name(kind, rank) in groups]
+            errors = [error(run_name(kind, rank)) for rank in trained]
+            axis.plot(trained, errors, marker="o", markersize=4, **style(kind))
+        axis.set(xscale="log", yscale="log", title=f"{n_sites} sensors", xlabel="Rank")
+        axis.set_xticks(ranks, labels=ranks, minor=False)
+        axis.xaxis.set_minor_locator(plt.NullLocator())
+    axes[0].set_ylabel(B_LABEL)
+    axes[-1].legend(fontsize=8, frameon=False, loc="center left", bbox_to_anchor=(1, 0.5))
     save(figure, path)
 
 
@@ -202,14 +233,13 @@ def plot_example_maps(config, groups, rank, path, path_with_vidon, n_sites=20):
     shot_id = sorted(errors, key=errors.get)[len(errors) // 2]
     B = fields.B["validation"][fields.shot_ids["validation"].tolist().index(int(shot_id))]
     frame = B[len(B) // 2][None]
-    networks = {
-        name: mean_error(read_errors(Path(config["paths"]["runs"]) / name / "validation.csv"), ERROR_NAMES[:3])
-        for name in methods
-        if name.startswith("vidon")
+    kinds = {  # the kinds of network trained on the value loss at this rank -> field error over their seeds
+        kind: mean_error(sum(map(read_errors, groups[run_name(kind, rank)]), []), ERROR_NAMES[:3])
+        for kind in LABELS
+        if kind.startswith("vidon") and run_name(kind, rank) in groups
     }
-    best = min(networks, key=networks.get)
-    # shortcut: the VIDON of seed 0 only, choose among the seeds if a study has no seed 0
-    vidon = run_name("vidon_learned", rank) + "_seed0"
+    # shortcut: the networks of seed 0 only, choose among the seeds if a study has no seed 0
+    best, vidon = (run_name(kind, rank) + "_seed0" for kind in (min(kinds, key=kinds.get), "vidon_learned"))
     readings = frame[:, sites[n_sites]]
     columns = {
         "Reference": frame,
@@ -224,14 +254,21 @@ def plot_example_maps(config, groups, rank, path, path_with_vidon, n_sites=20):
     plot_maps(fields, sites[n_sites], columns | network(vidon) | network(best), (0, 1, 3), path_with_vidon)
 
 
-def run_figures(config, rank):
-    """Draw the figures described at the top of this file into the folder of figures."""
+def run_figures(config, rank, split):
+    """Draw the figures described at the top of this file into the folder of figures.
+
+    For the test shots only the three figures of the scores are drawn, as <name>_test.png. The others show
+    analyses of the validation shots.
+    """
     plot_prettier(dpi=300)
     runs, tables, figures = (Path(config["paths"][name]) for name in ("runs", "tables", "figures"))
     figures.mkdir(parents=True, exist_ok=True)
-    groups = seed_groups(runs)
-    plot_error_by_sensor_count(groups, rank, figures / "error_by_sensor_count.png")
-    plot_trunk_and_branch(runs, rank, math.prod(config["grid_shape"]), figures / "trunk_and_branch.png")
-    plot_error_by_distance(tables, rank, figures / "error_by_distance.png")
-    plot_loss_conditions(groups, rank, figures / "loss_conditions.png")
-    plot_example_maps(config, groups, rank, figures / "example_maps.png", figures / "example_maps_vidon.png")
+    groups = seed_groups(runs, f"{split}.csv")
+    suffix = "" if split == "validation" else f"_{split}"
+    plot_error_by_sensor_count(groups, rank, figures / f"error_by_sensor_count{suffix}.png")
+    plot_rank_curve(groups, figures / f"rank_curve{suffix}.png")
+    plot_loss_conditions(groups, rank, figures / f"loss_conditions{suffix}.png")
+    if split == "validation":
+        plot_trunk_and_branch(runs, rank, math.prod(config["grid_shape"]), figures / "trunk_and_branch.png")
+        plot_error_by_distance(tables, rank, figures / "error_by_distance.png")
+        plot_example_maps(config, groups, rank, figures / "example_maps.png", figures / "example_maps_vidon.png")

@@ -24,6 +24,12 @@ CONTRASTS = [  # first run and second run of each paired difference, named witho
     ("vidon_learned_rank{}_S1_D1", "vidon_learned_rank{}_S1"),  # and added to the value and gradient losses
     ("vidon_learned_rank{}_S1_A1", "vidon_learned_rank{}_S1"),
     ("vidon_learned_rank{}_S1_D1_A1", "vidon_learned_rank{}_S1"),
+    ("vidon_learned_rank{}_S0.1", "vidon_learned_rank{}"),  # the two terms that lower an error, at the weight
+    ("vidon_learned_rank{}_A0.1", "vidon_learned_rank{}"),  # that costs the least field error
+    ("vidon_attention_rank{}_S0.1", "vidon_attention_rank{}"),
+    ("vidon_attention_rank{}_A0.1", "vidon_attention_rank{}"),
+    ("vidon_attention_lse_rank{}_S0.1", "vidon_attention_lse_rank{}"),
+    ("vidon_attention_lse_rank{}_A0.1", "vidon_attention_lse_rank{}"),
     ("vidon_learned_rank{}", "lse"),
     ("vidon_svd_rank{}", "vidon_learned_rank{}"),
     ("vidon_attention_rank{}", "vidon_learned_rank{}"),
@@ -99,9 +105,9 @@ def read_errors(path):
 
 
 def mean_error(rows, names, column=None, value=None):
-    """Mean of the named errors over the rows, or over the rows whose column equals value."""
+    """Mean of the named errors over the rows, or over the rows whose column equals value (nan if there are none)."""
     selected = [row for row in rows if column is None or row[column] == str(value)]
-    return sum(float(row[name]) for row in selected for name in names) / (len(selected) * len(names))
+    return sum(float(row[name]) for row in selected for name in names) / (len(selected) * len(names) or math.nan)
 
 
 def write_table(path, header, rows):
@@ -141,31 +147,47 @@ def paired_interval(first, second, confidence=0.95):
     return differences.mean(), differences.mean() - half_width, differences.mean() + half_width
 
 
-def run_contrasts(config, rank, split):
-    """Write and print the paired differences of CONTRASTS on the shots of a split, with 95% intervals.
+def run_contrasts(config, rank, split, family=1):
+    """Write and print the paired differences of CONTRASTS on the shots of a split, with their intervals.
 
     A difference is the error of the first run minus that of the second: a negative one favors the first.
     B is the mean of the BR, BZ and BY errors (normalized) and JY is in MA/m^2. Each is given at every site
     count and over all three. A difference whose runs are not both scored on the split is left out.
+    Two networks are compared on the seeds that both have.
+
+    The intervals have confidence 1 - 0.05 / family: 95% each, or 95% jointly for a family of that many
+    differences (Bonferroni). A family larger than one is part of the name of the table.
     """
+    confidence = 1 - 0.05 / family
     groups = seed_groups(config["paths"]["runs"], f"{split}.csv")
+
+    def files(name):
+        """{seed: file} of a run. A method without seeds has the one key None."""
+        seeds = (re.search(r"_seed(\d+)", path.parent.name) for path in groups[name])
+        return {seed and seed[1]: path for seed, path in zip(seeds, groups[name])}
+
     rows = []
     for names in CONTRASTS:
         first, second = (name.format(rank) for name in names)
         if first not in groups or second not in groups:
             continue
+        runs = [files(first), files(second)]
+        shared = runs[0].keys() & runs[1].keys()
+        if shared:
+            runs = [{seed: run[seed] for seed in shared} for run in runs]
         for n_sites in (None, *SITE_COUNTS):
             intervals = []
             for errors in (ERROR_NAMES[:3], ERROR_NAMES[3:]):
-                a, b = (shot_errors(groups[name], errors, n_sites) for name in (first, second))
-                intervals += paired_interval(a, b)
-            rows.append([first, second, n_sites or "all", len(groups[first]), len(groups[second]), len(a), *intervals])
+                a, b = (shot_errors(run.values(), errors, n_sites) for run in runs)
+                intervals += paired_interval(a, b, confidence)
+            rows.append([first, second, n_sites or "all", len(runs[0]), len(runs[1]), len(a), *intervals])
     tables = Path(config["paths"]["tables"])
     tables.mkdir(parents=True, exist_ok=True)
     header = ["first", "second", "n_sites", "seeds_first", "seeds_second", "n_shots"]
     header += [f"{name}_{part}" for name in ("B", "JY") for part in ("difference", "low", "high")]
-    write_table(tables / f"contrasts_{split}.csv", header, rows)
-    print(f"{'first minus second, ' + split + ' shots, all site counts':72s}        B   95% interval          JY   95% interval")
+    write_table(tables / f"contrasts_{split}{'' if family == 1 else f'_family{family}'}.csv", header, rows)
+    interval = f"{100 * confidence:.3g}% interval"
+    print(f"{'first minus second, ' + split + ' shots, all site counts':72s}        B {interval:>16s}          JY {interval:>16s}")
     for first, second, n_sites, *_, B, B_low, B_high, JY, JY_low, JY_high in rows:
         if n_sites == "all":
             print(
@@ -174,8 +196,8 @@ def run_contrasts(config, rank, split):
             )
 
 
-def summarize(runs_folder):
-    """Print the mean validation errors of every finished run, best first.
+def summarize(runs_folder, split):
+    """Print the mean errors on the shots of a split of every run scored on them, best first.
 
     B is the mean of the BR, BZ and BY errors (normalized). JY is in MA/m^2. "B train" is the B error of a
     network on the training shots it was also scored on. Runs that differ only in the seed are averaged,
@@ -183,7 +205,7 @@ def summarize(runs_folder):
     """
     B_names, JY_names = ERROR_NAMES[:3], ERROR_NAMES[3:]
     table = []
-    for name, paths in seed_groups(runs_folder).items():
+    for name, paths in seed_groups(runs_folder, f"{split}.csv").items():
         seeds = [read_errors(path) for path in paths]
         rows = sum(seeds, [])
         train_rows = sum((read_errors(p.with_name("train.csv")) for p in paths if p.with_name("train.csv").exists()), [])

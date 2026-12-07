@@ -17,7 +17,7 @@ from flare_reconstruction.baselines import run_baselines
 from flare_reconstruction.data import Fields
 from flare_reconstruction.decomposition import run_decomposition
 from flare_reconstruction.figures import run_figures
-from flare_reconstruction.metrics import ERROR_NAMES, mean_error, read_errors
+from flare_reconstruction.metrics import ERROR_NAMES, mean_error, read_errors, summarize
 from flare_reconstruction.operators import compute_current_density
 from flare_reconstruction.sites import GRID_SHAPES, SITE_COUNTS
 from flare_reconstruction.train import train
@@ -128,7 +128,7 @@ def test_analysis_writes_its_tables_for_the_baselines_and_the_networks(study):
     assert float(benefit[0]["reference_divergence"]) > 0
 
 
-def test_scoring_reproduces_the_validation_errors_and_scores_the_test_shots(study):
+def test_scoring_reproduces_the_validation_errors_and_scores_the_test_shots(study, capsys):
     config, folder = study
     network = folder / "runs" / "vidon_svd_lse_rank3_seed0"
     saved = read_errors(network / "validation.csv")
@@ -140,16 +140,19 @@ def test_scoring_reproduces_the_validation_errors_and_scores_the_test_shots(stud
         assert float(after["error_BZ"]) == pytest.approx(float(before["error_BZ"]), rel=1e-5)
     for name in ("lse_per_version", network.name):
         assert {row["shot_id"] for row in read_errors(folder / "runs" / name / "test.csv")} == {"110", "111"}
+    summarize(config["paths"]["runs"], "test")
+    assert f"{mean_error(read_errors(network / 'test.csv'), ERROR_NAMES[:3]):.4f}" in capsys.readouterr().out
 
 
 def test_figures_are_drawn_from_the_files_of_the_runs(study):
     config, folder = study
     run_decomposition(config)
+    run_scoring(config, "test")
 
-    run_figures(config, rank=3)
+    run_figures(config, rank=3, split="validation")
+    run_figures(config, rank=3, split="test")
 
     drawn = {path.stem for path in (folder / "figures").glob("*.png") if path.stat().st_size > 0}
-    assert drawn == {
-        "error_by_sensor_count", "trunk_and_branch", "error_by_distance", "loss_conditions", "example_maps",
-        "example_maps_vidon",
-    }
+    scores = {"error_by_sensor_count", "rank_curve", "loss_conditions"}  # the figures drawn for either split
+    analyses = {"trunk_and_branch", "error_by_distance", "example_maps", "example_maps_vidon"}
+    assert drawn == scores | {name + "_test" for name in scores} | analyses

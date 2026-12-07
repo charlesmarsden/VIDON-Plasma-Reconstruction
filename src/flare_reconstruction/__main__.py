@@ -50,7 +50,16 @@ def main():
         "contrast, figures: the rank of the networks to use",
     )
     parser.add_argument(
-        "--split", choices=["validation", "test"], default="validation", help="score, contrast: the shots to use"
+        "--split",
+        choices=["validation", "test"],
+        default="validation",
+        help="score, contrast, summarize, figures: the shots to use",
+    )
+    parser.add_argument(
+        "--family",
+        type=int,
+        default=1,
+        help="contrast: the number of differences that share the 95%% confidence of the intervals (Bonferroni)",
     )
     parser.add_argument("--lse", action="store_true", help="train: the network is a correction added to LSE")
     parser.add_argument("--seed", type=int, default=0, help="train: random seed")
@@ -100,11 +109,11 @@ def main():
     elif arguments.command == "score":
         run_scoring(config, arguments.split)
     elif arguments.command == "contrast":
-        run_contrasts(config, arguments.rank, arguments.split)
+        run_contrasts(config, arguments.rank, arguments.split, arguments.family)
     elif arguments.command == "figures":
-        run_figures(config, arguments.rank)
+        run_figures(config, arguments.rank, arguments.split)
     else:
-        summarize(config["paths"]["runs"])
+        summarize(config["paths"]["runs"], arguments.split)
 
 
 if __name__ == "__main__":
