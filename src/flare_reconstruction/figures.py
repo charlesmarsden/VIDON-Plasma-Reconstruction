@@ -57,7 +57,7 @@ def save(figure, path):
 
 
 def plot_error_by_site_count(groups, rank, path):
-    figure, axes = plt.subplots(1, 2, figsize=(11, 4.2))
+    figure, axes = plt.subplots(1, 2, figsize=(11, 4.2), layout="constrained")
     for axis, errors, label in zip(axes, (ERROR_NAMES[:3], ERROR_NAMES[3:]), (B_LABEL, JY_LABEL)):
         for kind in LABELS:
             seeds = [
@@ -72,7 +72,7 @@ def plot_error_by_site_count(groups, rank, path):
         axis.set(xscale="log", yscale="log", xlabel="Number of sites", ylabel=label)
         axis.set_xticks(SITE_COUNTS, labels=SITE_COUNTS, minor=False)
         axis.xaxis.set_minor_locator(plt.NullLocator())
-    axes[1].legend(fontsize=8, frameon=False)
+    axes[1].legend(fontsize=8, frameon=False, loc="center left", bbox_to_anchor=(1, 0.5))
     save(figure, path)
 
 
@@ -80,7 +80,7 @@ def plot_trunk_and_branch(runs, rank, n_pixels, path):
     """Stacked mean squared errors. The line is the error with the coefficients that LSE gives in the same trunk."""
     groups = seed_groups(runs, "decomposition.csv")
     kinds = [kind for kind in LABELS if run_name(kind, rank) in groups]
-    figure, axes = plt.subplots(1, len(SITE_COUNTS), figsize=(12, 4), sharey=True)
+    figure, axes = plt.subplots(1, len(SITE_COUNTS), figsize=(12, 4), sharey=True, layout="constrained")
     for axis, n_sites in zip(axes, SITE_COUNTS):
         for x, kind in enumerate(kinds):
             rows = [
@@ -97,18 +97,18 @@ def plot_trunk_and_branch(runs, rank, n_pixels, path):
             axis.bar(x, trunk, color="0.6", label="Trunk error" if first else None)
             axis.bar(x, branch, bottom=trunk, color="C0", label="Branch error" if first else None)
             axis.plot(
-                [x - 0.4, x + 0.4], [trunk + lse_branch] * 2, color="k", label="Coefficients of LSE" if first else None
+                [x - 0.4, x + 0.4], [trunk + lse_branch] * 2, color="k", label="With the coefficients of LSE" if first else None
             )
         axis.set_xticks(range(len(kinds)), [LABELS[kind] for kind in kinds], rotation=30, ha="right")
         axis.set_title(f"{n_sites} sites")
     axes[0].set_ylabel("Mean squared error (normalized)")
-    axes[0].legend(fontsize=8, frameon=False)
+    axes[-1].legend(fontsize=8, frameon=False, loc="upper right")
     save(figure, path)
 
 
 def plot_error_by_distance(tables, rank, path):
     rows = read_errors(tables / "error_by_distance.csv")
-    figure, axes = plt.subplots(1, len(SITE_COUNTS), figsize=(13, 4), sharey=True)
+    figure, axes = plt.subplots(1, len(SITE_COUNTS), figsize=(13, 4), sharey=True, layout="constrained")
     for axis, n_sites in zip(axes, SITE_COUNTS):
         for kind in LABELS:
             errors = collections.defaultdict(list)  # distance -> the error of each seed
@@ -139,15 +139,18 @@ def plot_loss_conditions(groups, rank, path):
         weights = sorted(terms[0][1] for terms in points if len(terms) == 1 and terms[0][0] == letter)
         if weights and () in points:
             line = [points[()]] + [points[((letter, weight),)] for weight in weights]
-            axis.plot(*zip(*line), marker=".", label=f"{term} term, weights {weights[0]:g} to {weights[-1]:g}")
+            span = f", weights {weights[0]:g} to {weights[-1]:g}" if len(weights) > 1 else ""
+            axis.plot(*zip(*line), marker=".", label=f"{term} term ({letter}){span}")
     for terms, (B, JY) in points.items():
         if all(weight == 1 for _, weight in terms):
             axis.scatter(B, JY, color="k", zorder=3)
             axis.annotate("V" + "".join(letter for letter, _ in terms), (B, JY), xytext=(5, 5), textcoords="offset points")
     if "lse" in groups:
         rows = read_errors(groups["lse"][0])
-        axis.scatter(mean_error(rows, ERROR_NAMES[:3]), mean_error(rows, ERROR_NAMES[3:]), marker="*", s=90, label="LSE")
+        B, JY = mean_error(rows, ERROR_NAMES[:3]), mean_error(rows, ERROR_NAMES[3:])
+        axis.scatter(B, JY, marker="*", s=90, color="C3", label="LSE")
     axis.set(xlabel=B_LABEL, ylabel=JY_LABEL)
+    axis.margins(0.1)  # room for the names of the conditions
     axis.legend(fontsize=8, frameon=False)
     save(figure, path)
 
