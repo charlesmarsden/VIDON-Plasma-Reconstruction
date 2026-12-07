@@ -149,4 +149,7 @@ def test_figures_are_drawn_from_the_files_of_the_runs(study):
     run_figures(config, rank=3)
 
     drawn = {path.stem for path in (folder / "figures").glob("*.png") if path.stat().st_size > 0}
-    assert drawn == {"error_by_site_count", "trunk_and_branch", "error_by_distance", "loss_conditions", "example_maps"}
+    assert drawn == {
+        "error_by_sensor_count", "trunk_and_branch", "error_by_distance", "loss_conditions", "example_maps",
+        "example_maps_vidon",
+    }

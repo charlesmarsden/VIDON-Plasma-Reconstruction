@@ -1,13 +1,15 @@
 """The figures of the study, drawn from the files that the other commands wrote.
 
-error_by_site_count.png   field and current errors of the methods against the number of sites
+error_by_sensor_count.png field and current errors of the methods against the number of sites
 trunk_and_branch.png      trunk and branch errors of the networks with a trunk
 error_by_distance.png     field error against the distance to the nearest site
 loss_conditions.png       field against current error under the loss conditions and the weights of one term
 example_maps.png          one validation frame: the reference, the spline, LSE and the best network
+example_maps_vidon.png    the same frame with VIDON before the best network, and without BY
 
 All errors are on the validation shots. Runs that differ only in the seed are averaged, and the bars in
-the first figure are the standard deviation between the seeds.
+the first figure are the standard deviation between the seeds. The figures call the sites sensors, the word
+of the VIDON paper (arXiv:2205.11404).
 """
 
 import collections
@@ -20,7 +22,7 @@ import numpy as np
 import torch
 
 from .analysis import load_methods
-from .data import frame_times, get_device, load_fields
+from .data import get_device, load_fields
 from .metrics import ERROR_NAMES, mean_error, read_errors, seed_groups, shot_errors
 from .operators import METERS_PER_CM, TESLA_PER_GAUSS, compute_current_density
 from .plotting import plot_prettier
@@ -56,7 +58,7 @@ def save(figure, path):
     plt.close(figure)
 
 
-def plot_error_by_site_count(groups, rank, path):
+def plot_error_by_sensor_count(groups, rank, path):
     figure, axes = plt.subplots(1, 2, figsize=(11, 4.2), layout="constrained")
     for axis, errors, label in zip(axes, (ERROR_NAMES[:3], ERROR_NAMES[3:]), (B_LABEL, JY_LABEL)):
         for kind in LABELS:
@@ -69,7 +71,7 @@ def plot_error_by_site_count(groups, rank, path):
                     SITE_COUNTS, np.mean(seeds, axis=0), np.std(seeds, axis=0), marker="o", markersize=4, capsize=2,
                     **style(kind),
                 )
-        axis.set(xscale="log", yscale="log", xlabel="Number of sites", ylabel=label)
+        axis.set(xscale="log", yscale="log", xlabel="Number of sensors", ylabel=label)
         axis.set_xticks(SITE_COUNTS, labels=SITE_COUNTS, minor=False)
         axis.xaxis.set_minor_locator(plt.NullLocator())
     axes[1].legend(fontsize=8, frameon=False, loc="center left", bbox_to_anchor=(1, 0.5))
@@ -100,7 +102,7 @@ def plot_trunk_and_branch(runs, rank, n_pixels, path):
                 [x - 0.4, x + 0.4], [trunk + lse_branch] * 2, color="k", label="With the coefficients of LSE" if first else None
             )
         axis.set_xticks(range(len(kinds)), [LABELS[kind] for kind in kinds], rotation=30, ha="right")
-        axis.set_title(f"{n_sites} sites")
+        axis.set_title(f"{n_sites} sensors")
     axes[0].set_ylabel("Mean squared error (normalized)")
     axes[-1].legend(fontsize=8, frameon=False, loc="upper right")
     save(figure, path)
@@ -118,7 +120,7 @@ def plot_error_by_distance(tables, rank, path):
             if errors:
                 distances = sorted(errors)
                 axis.plot(distances, [np.mean(errors[d]) for d in distances], marker="o", markersize=3, **style(kind))
-        axis.set(title=f"{n_sites} sites", xlabel="Distance to the nearest site (cm)")
+        axis.set(title=f"{n_sites} sensors", xlabel="Distance to the nearest sensor (cm)")
     axes[0].set_ylabel(B_LABEL)
     axes[-1].legend(fontsize=8, frameon=False)
     save(figure, path)
@@ -155,9 +157,45 @@ def plot_loss_conditions(groups, rank, path):
     save(figure, path)
 
 
+def plot_maps(fields, sites, columns, rows, path):
+    """One column of maps for each normalized field [1, pixel, component] of columns {title: field}.
+
+    rows are the maps to draw, as indices into BR, BZ, BY and JY. The dots are the sites (pixel indices).
+    """
+    R, Z = fields.R.cpu(), fields.Z.cpu()
+    site_R, site_Z = torch.cartesian_prod(R, Z)[sites.cpu()].T
+    labels = ("BR (G)", "BZ (G)", "BY (G)", "JY (MA/m²)")
+    figure, axes = plt.subplots(
+        len(rows), len(columns), figsize=(3.2 * len(columns), 2.75 * len(rows)), sharex=True, sharey=True,
+        layout="constrained",
+    )
+    limits, images = {}, {}
+    for column, (title, x) in enumerate(columns.items()):
+        gauss = (fields.mean_map + fields.std * x[0]).unflatten(0, (len(R), len(Z))).cpu()
+        tesla = gauss * TESLA_PER_GAUSS
+        current = 1e-6 * compute_current_density(tesla[..., 0], tesla[..., 1], R * METERS_PER_CM, Z * METERS_PER_CM)
+        maps = [(gauss[..., c], R, Z) for c in range(3)] + [(current, R[1:-1], Z[1:-1])]
+        for axis, row in zip(axes[:, column], rows):
+            values, map_R, map_Z = maps[row]
+            limits.setdefault(row, values.abs().max().item())  # every row has the color scale of its reference
+            images[row] = axis.pcolormesh(
+                map_Z, map_R, values, cmap="RdBu_r", vmin=-limits[row], vmax=limits[row], shading="nearest"
+            )
+            axis.plot(site_Z, site_R, "k.", markersize=2)
+        axes[0, column].set_title(title)
+        axes[-1, column].set_xlabel("Z (cm)")
+    for row_axes, row in zip(axes, rows):
+        row_axes[0].set_ylabel("R (cm)")
+        figure.colorbar(images[row], ax=row_axes, label=labels[row])
+    save(figure, path)
+
+
 @torch.no_grad()
-def plot_example_maps(config, groups, path, n_sites=20):
-    """The validation shot with the median field error of LSE, at the middle of the time window."""
+def plot_example_maps(config, groups, rank, path, path_with_vidon, n_sites=20):
+    """The validation shot with the median field error of LSE, at the middle of the time window.
+
+    The second figure also has the VIDON of the given rank, and no BY.
+    """
     fields = load_fields(config, get_device())
     methods, _, sites = load_methods(config, fields)
     errors = shot_errors(groups["lse"], ERROR_NAMES[:3], n_sites)
@@ -170,50 +208,30 @@ def plot_example_maps(config, groups, path, n_sites=20):
         if name.startswith("vidon")
     }
     best = min(networks, key=networks.get)
+    # shortcut: the VIDON of seed 0 only, choose among the seeds if a study has no seed 0
+    vidon = run_name("vidon_learned", rank) + "_seed0"
     readings = frame[:, sites[n_sites]]
     columns = {
         "Reference": frame,
-        "Spline": methods["spline"](n_sites, readings),
+        "Thin Plate Spline": methods["spline"](n_sites, readings),
         "LSE": methods["lse"](n_sites, readings),
-        LABELS.get(re.sub(r"_rank\d+_seed\d+", "", best), best): methods[best](n_sites, readings),
     }
 
-    R, Z = fields.R.cpu(), fields.Z.cpu()
-    site_R, site_Z = torch.cartesian_prod(R, Z)[sites[n_sites].cpu()].T
-    labels = ("BR (G)", "BZ (G)", "BY (G)", "JY (MA/m²)")
-    figure, axes = plt.subplots(
-        len(labels), len(columns), figsize=(3.2 * len(columns), 11), sharex=True, sharey=True, layout="constrained"
-    )
-    limits, images = {}, {}
-    for column, (title, x) in enumerate(columns.items()):
-        gauss = (fields.mean_map + fields.std * x[0]).unflatten(0, (len(R), len(Z))).cpu()
-        tesla = gauss * TESLA_PER_GAUSS
-        current = 1e-6 * compute_current_density(tesla[..., 0], tesla[..., 1], R * METERS_PER_CM, Z * METERS_PER_CM)
-        maps = [(gauss[..., c], R, Z) for c in range(3)] + [(current, R[1:-1], Z[1:-1])]
-        for row, (values, map_R, map_Z) in enumerate(maps):
-            limits.setdefault(row, values.abs().max().item())  # every row has the color scale of its reference
-            images[row] = axes[row, column].pcolormesh(
-                map_Z, map_R, values, cmap="RdBu_r", vmin=-limits[row], vmax=limits[row], shading="nearest"
-            )
-            axes[row, column].plot(site_Z, site_R, "k.", markersize=2)
-        axes[0, column].set_title(title)
-        axes[-1, column].set_xlabel("Z (cm)")
-    for row, label in enumerate(labels):
-        axes[row, 0].set_ylabel("R (cm)")
-        figure.colorbar(images[row], ax=axes[row], label=label)
-    time = frame_times(config)[len(B) // 2]
-    figure.suptitle(f"Validation shot {shot_id} at {time} μs, reconstructed from the {n_sites} sites shown")
-    save(figure, path)
+    def network(name):
+        return {LABELS.get(re.sub(r"_rank\d+_seed\d+", "", name), name): methods[name](n_sites, readings)}
+
+    plot_maps(fields, sites[n_sites], columns | network(best), range(4), path)
+    plot_maps(fields, sites[n_sites], columns | network(vidon) | network(best), (0, 1, 3), path_with_vidon)
 
 
 def run_figures(config, rank):
-    """Draw the five figures described at the top of this file into the folder of figures."""
+    """Draw the figures described at the top of this file into the folder of figures."""
     plot_prettier(dpi=300)
     runs, tables, figures = (Path(config["paths"][name]) for name in ("runs", "tables", "figures"))
     figures.mkdir(parents=True, exist_ok=True)
     groups = seed_groups(runs)
-    plot_error_by_site_count(groups, rank, figures / "error_by_site_count.png")
+    plot_error_by_sensor_count(groups, rank, figures / "error_by_sensor_count.png")
     plot_trunk_and_branch(runs, rank, math.prod(config["grid_shape"]), figures / "trunk_and_branch.png")
     plot_error_by_distance(tables, rank, figures / "error_by_distance.png")
     plot_loss_conditions(groups, rank, figures / "loss_conditions.png")
-    plot_example_maps(config, groups, figures / "example_maps.png")
+    plot_example_maps(config, groups, rank, figures / "example_maps.png", figures / "example_maps_vidon.png")
