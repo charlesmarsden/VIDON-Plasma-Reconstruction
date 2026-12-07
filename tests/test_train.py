@@ -56,7 +56,7 @@ def make_study(folder):
     "trunk, use_lse, learning_rate, name",
     [
         ("learned", False, None, "vidon_learned_rank3_seed0"),
-        ("svd", True, 2e-3, "vidon_svd_lse_rank3_seed0_lr0.002"),
+        ("svd", False, 2e-3, "vidon_svd_rank3_seed0_lr0.002"),
         ("attention", False, None, "vidon_attention_rank3_seed0"),
     ],
 )
@@ -80,7 +80,10 @@ def test_training_writes_finite_errors_under_the_expected_name(tmp_path, trunk, 
     assert settings["config"]["training"]["learning_rate"] == (learning_rate or 1e-3)
 
 
-@pytest.mark.parametrize("trunk, marked", [("learned", "trunk.0.bias"), ("attention", "decoder.query.bias")])
+@pytest.mark.parametrize(
+    "trunk, marked",
+    [("learned", "trunk.0.bias"), ("attention", "decoder.query.bias"), ("svd", "value_encoder.0.bias")],
+)
 def test_network_added_to_lse_starts_from_the_run_without_lse_and_as_lse(tmp_path, trunk, marked):
     config = make_study(tmp_path)
     plain, folder = (tmp_path / "runs" / f"vidon_{trunk}{lse}_rank3_seed0" for lse in ("", "_lse"))
@@ -97,7 +100,9 @@ def test_network_added_to_lse_starts_from_the_run_without_lse_and_as_lse(tmp_pat
     with (folder / "history.csv").open() as file:
         start = next(csv.DictReader(file))
     lse_error = mean_error(read_errors(tmp_path / "runs" / "lse" / "validation.csv"), ERROR_NAMES[:3])
-    assert torch.allclose(torch.load(folder / "best.pt")[marked], state[marked], atol=0.1)
+    final = torch.load(folder / "best.pt")
+    assert torch.allclose(final[marked], state[marked], atol=0.1)
+    assert trunk != "svd" or not torch.allclose(final["modes"], state["modes"])  # the modes of the residual
     assert float(start["validation_error_B"]) == pytest.approx(lse_error, rel=1e-5)
     assert json.loads((folder / "settings.json").read_text())["initial_weights"] == plain.name
 

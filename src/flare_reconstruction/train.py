@@ -115,8 +115,8 @@ def train(
     learning_rate replaces the one in the configuration and is then part of the name of the run.
     The loss is the value loss plus the terms of relative_errors() times their weights. A term with a
     weight is part of the name of the run, as S, D or A followed by the weight.
-    A learned trunk or an attention decoder added to LSE starts from the weights of the finished run with
-    the same settings and no LSE, with its output set to zero.
+    A network added to LSE starts from the weights of the finished run with the same settings and no LSE,
+    with its output set to zero.
     """
     weights = {"gradient": gradient_weight, "divergence": divergence_weight, "current": current_weight}
     name = f"vidon_{trunk}{'_lse' if use_lse else ''}_rank{rank}_seed{seed}"
@@ -128,8 +128,9 @@ def train(
     if (folder / "validation.csv").exists():
         print(f"{name}: already finished")
         return
-    # from random weights these two never leave the zero output when added to LSE; an SVD trunk does
-    initial = folder.with_name(name.replace("_lse", "", 1)) if use_lse and trunk != "svd" else None
+    # from random weights a learned trunk and an attention decoder never leave the zero output when added
+    # to LSE; an SVD trunk does, and starts the same way so that the three have had the same training
+    initial = folder.with_name(name.replace("_lse", "", 1)) if use_lse else None
     if initial is not None and not (initial / "validation.csv").exists():
         raise FileNotFoundError(f"{name} starts from the weights of {initial.name}, which has not finished")
     folder.mkdir(parents=True, exist_ok=True)
@@ -198,7 +199,8 @@ def train(
     ).to(device)
     if initial is not None:
         state = torch.load(initial / "best.pt", map_location=device)
-        model.load_state_dict({**state, "output_scale": model.output_scale})  # the scale stays that of the residual
+        # the scale and the SVD modes stay those of the residual
+        model.load_state_dict({**state, **dict(model.named_buffers())})
         model.zero_output()
 
     def reconstruct(n_sites, readings, fold=N_FOLDS):
