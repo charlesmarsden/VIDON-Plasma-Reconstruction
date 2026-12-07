@@ -84,10 +84,11 @@ def spline_estimate(fields, sites):
     return lambda readings: torch.einsum("qm,bmc->bqc", operator, readings) + offset
 
 
-def run_baselines(config):
-    """Score the mean map, the thin-plate spline, LSE and LSE per processing version on the validation shots."""
+def run_baselines(config, split="validation"):
+    """Score the mean map, the thin-plate spline, LSE and LSE per processing version on the shots of a split."""
     fields = load_fields(config, get_device())
     device = fields.std.device
+    B, shot_ids = fields.B[split], fields.shot_ids[split]
     B_train = fields.B["train"].cpu().numpy()
     sites = {}
     for n_sites in SITE_COUNTS:
@@ -96,7 +97,7 @@ def run_baselines(config):
     spline = {n_sites: spline_estimate(fields, sites[n_sites]) for n_sites in SITE_COUNTS}
 
     def evaluate_lse(train_shots):
-        """Validation errors of LSE whose covariance comes from the selected training shots."""
+        """Errors on the split of LSE whose covariance comes from the selected training shots."""
         covariance = compute_covariances(B_train[train_shots], N_FOLDS)[-1:]
         operators = {
             n_sites: torch.tensor(
@@ -110,19 +111,13 @@ def run_baselines(config):
         def reconstruct(n_sites, readings):
             return apply_lse(operators[n_sites], readings, torch.zeros(len(readings), dtype=torch.long, device=device))
 
-        return evaluate(reconstruct, fields, fields.B["validation"]).cpu()
+        return evaluate(reconstruct, fields, B).cpu()
 
     errors = {
         "mean_map": evaluate(
-            lambda n_sites, readings: torch.zeros(len(readings), *fields.mean_map.shape, device=device),
-            fields,
-            fields.B["validation"],
+            lambda n_sites, readings: torch.zeros(len(readings), *fields.mean_map.shape, device=device), fields, B
         ),
-        "spline": evaluate(
-            lambda n_sites, readings: spline[n_sites](readings),
-            fields,
-            fields.B["validation"],
-        ),
+        "spline": evaluate(lambda n_sites, readings: spline[n_sites](readings), fields, B),
         "lse": evaluate_lse(np.ones(len(B_train), dtype=bool)),
     }
 
@@ -132,15 +127,10 @@ def run_baselines(config):
     errors["lse_per_version"] = torch.zeros_like(errors["lse"])
     for version in sorted(set(versions.values())):
         train_shots = np.array([versions[str(shot_id)] == version for shot_id in fields.shot_ids["train"]])
-        validation_shots = torch.tensor([versions[str(s)] == version for s in fields.shot_ids["validation"]])
-        errors["lse_per_version"][:, validation_shots] = evaluate_lse(train_shots)[:, validation_shots]
+        scored_shots = torch.tensor([versions[str(shot_id)] == version for shot_id in shot_ids])
+        errors["lse_per_version"][:, scored_shots] = evaluate_lse(train_shots)[:, scored_shots]
 
     for name, method_errors in errors.items():
         folder = Path(config["paths"]["runs"]) / name
         folder.mkdir(parents=True, exist_ok=True)
-        save_errors(
-            folder / "validation.csv",
-            method_errors,
-            fields.shot_ids["validation"],
-            config["paths"]["processing_versions"],
-        )
+        save_errors(folder / f"{split}.csv", method_errors, shot_ids, config["paths"]["processing_versions"])

@@ -1,15 +1,39 @@
 """Reconstruction errors on the evaluation layouts."""
 
+import collections
 import csv
 import json
+import math
+import re
+import statistics
 from pathlib import Path
 
+import numpy as np
+import scipy.stats
 import torch
 
 from .operators import METERS_PER_CM, TESLA_PER_GAUSS, compute_current_density
 from .sites import SITE_COUNTS, evaluation_shift, grid_layouts
 
 ERROR_NAMES = ("error_BR", "error_BZ", "error_BY", "error_JY")
+CONTRASTS = [  # first run and second run of each paired difference, named without the seed; {} is the rank
+    ("vidon_learned_rank{}_S1", "vidon_learned_rank{}"),  # a loss term added to the value loss
+    ("vidon_learned_rank{}_D1", "vidon_learned_rank{}"),
+    ("vidon_learned_rank{}_A1", "vidon_learned_rank{}"),
+    ("vidon_learned_rank{}_D1_A1", "vidon_learned_rank{}"),
+    ("vidon_learned_rank{}_S1_D1", "vidon_learned_rank{}_S1"),  # and added to the value and gradient losses
+    ("vidon_learned_rank{}_S1_A1", "vidon_learned_rank{}_S1"),
+    ("vidon_learned_rank{}_S1_D1_A1", "vidon_learned_rank{}_S1"),
+    ("vidon_learned_rank{}", "lse"),
+    ("vidon_svd_rank{}", "vidon_learned_rank{}"),
+    ("vidon_attention_rank{}", "vidon_learned_rank{}"),
+    ("vidon_learned_lse_rank{}", "lse"),
+    ("vidon_svd_lse_rank{}", "lse"),
+    ("vidon_attention_lse_rank{}", "lse"),
+    ("vidon_learned_lse_rank{}", "vidon_svd_lse_rank{}"),
+    ("vidon_attention_lse_rank{}", "vidon_learned_lse_rank{}"),
+    ("vidon_attention_lse_rank{}", "lse_per_version"),
+]
 
 
 def compute_errors(prediction, reference, withheld, std, R, Z):
@@ -80,25 +104,101 @@ def mean_error(rows, names, column=None, value=None):
     return sum(float(row[name]) for row in selected for name in names) / (len(selected) * len(names))
 
 
+def write_table(path, header, rows):
+    with Path(path).open("w", newline="") as file:
+        csv.writer(file).writerows([header, *rows])
+
+
+def seed_groups(runs_folder, file_name="validation.csv"):
+    """The given file of every run that has it, grouped under the name of the run without its seed."""
+    groups = collections.defaultdict(list)
+    for path in sorted(Path(runs_folder).glob(f"*/{file_name}")):
+        groups[re.sub(r"_seed\d+", "", path.parent.name)].append(path)
+    return groups
+
+
+def shot_errors(paths, names, n_sites=None):
+    """Mean of the named errors of each shot over the files (seeds) and the site counts, or at one site count."""
+    values = collections.defaultdict(list)
+    for path in paths:
+        for row in read_errors(path):
+            if n_sites is None or row["n_sites"] == str(n_sites):
+                values[row["shot_id"]].append(sum(float(row[name]) for name in names) / len(names))
+    return {shot_id: sum(errors) / len(errors) for shot_id, errors in values.items()}
+
+
+def paired_interval(first, second, confidence=0.95):
+    """Mean over the shots of first - second, with its Student interval: (mean, low, high).
+
+    first and second are {shot: error}. The shots are the independent units, so seeds, frames and site
+    counts are averaged within a shot before this.
+    """
+    if first.keys() != second.keys():
+        raise ValueError("the two runs were not scored on the same shots")
+    differences = np.array([first[shot_id] - second[shot_id] for shot_id in first])
+    t = scipy.stats.t.ppf((1 + confidence) / 2, len(differences) - 1)
+    half_width = t * differences.std(ddof=1) / math.sqrt(len(differences))
+    return differences.mean(), differences.mean() - half_width, differences.mean() + half_width
+
+
+def run_contrasts(config, rank, split):
+    """Write and print the paired differences of CONTRASTS on the shots of a split, with 95% intervals.
+
+    A difference is the error of the first run minus that of the second: a negative one favors the first.
+    B is the mean of the BR, BZ and BY errors (normalized) and JY is in MA/m^2. Each is given at every site
+    count and over all three. A difference whose runs are not both scored on the split is left out.
+    """
+    groups = seed_groups(config["paths"]["runs"], f"{split}.csv")
+    rows = []
+    for names in CONTRASTS:
+        first, second = (name.format(rank) for name in names)
+        if first not in groups or second not in groups:
+            continue
+        for n_sites in (None, *SITE_COUNTS):
+            intervals = []
+            for errors in (ERROR_NAMES[:3], ERROR_NAMES[3:]):
+                a, b = (shot_errors(groups[name], errors, n_sites) for name in (first, second))
+                intervals += paired_interval(a, b)
+            rows.append([first, second, n_sites or "all", len(groups[first]), len(groups[second]), len(a), *intervals])
+    tables = Path(config["paths"]["tables"])
+    tables.mkdir(parents=True, exist_ok=True)
+    header = ["first", "second", "n_sites", "seeds_first", "seeds_second", "n_shots"]
+    header += [f"{name}_{part}" for name in ("B", "JY") for part in ("difference", "low", "high")]
+    write_table(tables / f"contrasts_{split}.csv", header, rows)
+    print(f"{'first minus second, ' + split + ' shots, all site counts':72s}        B   95% interval          JY   95% interval")
+    for first, second, n_sites, *_, B, B_low, B_high, JY, JY_low, JY_high in rows:
+        if n_sites == "all":
+            print(
+                f"{first + ' - ' + second:72s}{B:+9.4f} [{B_low:+.4f}, {B_high:+.4f}]"
+                f"{JY:+9.4f} [{JY_low:+.4f}, {JY_high:+.4f}]"
+            )
+
+
 def summarize(runs_folder):
     """Print the mean validation errors of every finished run, best first.
 
     B is the mean of the BR, BZ and BY errors (normalized). JY is in MA/m^2. "B train" is the B error of a
-    network on the training shots it was also scored on.
+    network on the training shots it was also scored on. Runs that differ only in the seed are averaged,
+    and "spread" is the standard deviation of their B means.
     """
     B_names, JY_names = ERROR_NAMES[:3], ERROR_NAMES[3:]
     table = []
-    for path in Path(runs_folder).glob("*/validation.csv"):
-        rows = read_errors(path)
-        train_path = path.with_name("train.csv")
-        B_train = f"{mean_error(read_errors(train_path), B_names):.4f}" if train_path.exists() else ""
+    for name, paths in seed_groups(runs_folder).items():
+        seeds = [read_errors(path) for path in paths]
+        rows = sum(seeds, [])
+        train_rows = sum((read_errors(p.with_name("train.csv")) for p in paths if p.with_name("train.csv").exists()), [])
+        B_train = f"{mean_error(train_rows, B_names):.4f}" if train_rows else ""
+        spread = f"{statistics.stdev(mean_error(seed, B_names) for seed in seeds):.4f}" if len(seeds) > 1 else ""
         B = [mean_error(rows, B_names, "n_sites", n_sites) for n_sites in SITE_COUNTS]
         JY = [mean_error(rows, JY_names, "n_sites", n_sites) for n_sites in SITE_COUNTS]
         versions = [mean_error(rows, B_names, "processing_version", version) for version in ("early", "late")]
-        table.append((mean_error(rows, B_names), path.parent.name, B_train, B, JY, versions))
+        table.append((mean_error(rows, B_names), name, len(seeds), spread, B_train, B, JY, versions))
 
     sites = "".join(f"{n_sites:>8d}" for n_sites in SITE_COUNTS)
-    print(f"{'run':42s}{'B mean':>8s}{'B train':>9s} | B at{sites} | JY at{sites} | B early    late")
-    for B_mean, name, B_train, B, JY, versions in sorted(table):
+    print(f"{'run':36s}{'seeds':>6s}{'B mean':>8s}{'spread':>8s}{'B train':>9s} | B at{sites} | JY at{sites} | B early    late")
+    for B_mean, name, n_seeds, spread, B_train, B, JY, versions in sorted(table):
         columns = [" ".join(f"{value:7.4f}" for value in values) for values in (B, JY, versions)]
-        print(f"{name:42s}{B_mean:8.4f}{B_train:>9s} |      {columns[0]} |       {columns[1]} | {columns[2]}")
+        print(
+            f"{name:36s}{n_seeds:6d}{B_mean:8.4f}{spread:>8s}{B_train:>9s} |      {columns[0]} |       {columns[1]}"
+            f" | {columns[2]}"
+        )

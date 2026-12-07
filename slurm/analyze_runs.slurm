@@ -1,7 +1,7 @@
 #!/bin/bash
-# Three analyses of every finished run on the validation shots: error against the distance to the nearest
-# site, the parts of the current error, and the number of sites at which LSE has the same error.
-# Writes four tables into results/tables.
+# Four analyses of every finished run on the validation shots: error against the distance to the nearest
+# site, the parts of the current error, the number of sites at which LSE has the same error, and the
+# change of the errors with the divergence term. Writes five tables into results/tables.
 #
 # Submit from the repository root:   sbatch slurm/analyze_runs.slurm
 #

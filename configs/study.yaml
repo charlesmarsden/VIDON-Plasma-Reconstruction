@@ -5,6 +5,7 @@ paths:
   splits: results/manifests/splits.json
   processing_versions: results/manifests/processing_versions.json
   tables: results/tables
+  figures: results/figures
   audit_report: docs/data_audit.md
   audit_figure: docs/data_audit.png
 

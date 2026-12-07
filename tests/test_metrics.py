@@ -2,7 +2,7 @@ import pytest
 import torch
 
 from flare_reconstruction.data import Fields
-from flare_reconstruction.metrics import compute_errors, evaluate
+from flare_reconstruction.metrics import compute_errors, evaluate, read_errors, run_contrasts
 from flare_reconstruction.operators import MU_0
 from flare_reconstruction.sites import SITE_COUNTS, evaluation_shift, grid_layouts
 
@@ -48,3 +48,27 @@ def test_evaluate_scores_withheld_pixels_and_averages_frames_within_each_shot():
     assert withheld.sum() == 48 * 42 - 20 - 50 - 100 + (sites.numel() - sites.unique().numel())
     for site_count_errors in errors:
         assert torch.allclose(site_count_errors[:, :3], expected, rtol=1e-4)
+
+
+def test_paired_difference_averages_the_seeds_within_a_shot_and_has_its_interval_over_shots(tmp_path):
+    def write(name, errors):  # the field errors of three shots, the same at every site count
+        (tmp_path / "runs" / name).mkdir(parents=True)
+        rows = [f"{shot},late,{n},{e},{e},{e},{2 * e}" for n in SITE_COUNTS for shot, e in enumerate(errors)]
+        header = "shot_id,processing_version,n_sites,error_BR,error_BZ,error_BY,error_JY"
+        (tmp_path / "runs" / name / "validation.csv").write_text("\n".join([header, *rows]) + "\n")
+
+    write("vidon_learned_rank3_seed0", [0.0, 1.0, 2.0])
+    write("vidon_learned_rank3_seed1", [2.0, 3.0, 4.0])  # the two seeds average to 1, 2, 3
+    write("vidon_learned_rank3_seed0_S1", [3.0, 5.0, 7.0])  # so the differences of the shots are 2, 3, 4
+
+    run_contrasts({"paths": {"runs": str(tmp_path / "runs"), "tables": str(tmp_path / "tables")}}, 3, "validation")
+
+    rows = read_errors(tmp_path / "tables" / "contrasts_validation.csv")
+    assert [row["n_sites"] for row in rows] == ["all", "20", "50", "100"]
+    row = rows[0]
+    assert (row["first"], row["second"]) == ("vidon_learned_rank3_S1", "vidon_learned_rank3")
+    assert (row["seeds_first"], row["seeds_second"], row["n_shots"]) == ("1", "2", "3")
+    half_width = 2.484138  # t(0.975, 2 degrees of freedom) * 1 / sqrt(3)
+    interval = [float(row[f"B_{part}"]) for part in ("difference", "low", "high")]
+    assert interval == pytest.approx([3, 3 - half_width, 3 + half_width], rel=1e-5)
+    assert float(row["JY_difference"]) == pytest.approx(6)

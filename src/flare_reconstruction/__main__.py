@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 
-from .analysis import run_analysis
+from .analysis import run_analysis, run_scoring
 from .audit import run_audit
 from .baselines import run_baselines
 from .data import (
@@ -21,7 +21,8 @@ from .data import (
     split_shots,
 )
 from .decomposition import run_decomposition
-from .metrics import summarize
+from .figures import run_figures
+from .metrics import run_contrasts, summarize
 from .train import train
 
 
@@ -29,7 +30,10 @@ def main():
     parser = argparse.ArgumentParser(prog="python -m flare_reconstruction")
     parser.add_argument(
         "command",
-        choices=["split", "label", "audit", "cache", "baselines", "train", "decompose", "analyze", "summarize"],
+        choices=[
+            "split", "label", "audit", "cache", "baselines", "train", "decompose", "analyze", "summarize", "score",
+            "contrast", "figures",
+        ],
     )
     parser.add_argument("--config", default="configs/study.yaml")
     parser.add_argument(
@@ -39,7 +43,14 @@ def main():
         help="train: kind of trunk, or attention for the attention decoder in place of a trunk",
     )
     parser.add_argument(
-        "--rank", type=int, default=64, help="train: number of spatial functions, or of latent tokens with attention"
+        "--rank",
+        type=int,
+        default=64,
+        help="train: number of spatial functions, or of latent tokens with attention. "
+        "contrast, figures: the rank of the networks to use",
+    )
+    parser.add_argument(
+        "--split", choices=["validation", "test"], default="validation", help="score, contrast: the shots to use"
     )
     parser.add_argument("--lse", action="store_true", help="train: the network is a correction added to LSE")
     parser.add_argument("--seed", type=int, default=0, help="train: random seed")
@@ -86,6 +97,12 @@ def main():
         run_decomposition(config)
     elif arguments.command == "analyze":
         run_analysis(config)
+    elif arguments.command == "score":
+        run_scoring(config, arguments.split)
+    elif arguments.command == "contrast":
+        run_contrasts(config, arguments.rank, arguments.split)
+    elif arguments.command == "figures":
+        run_figures(config, arguments.rank)
     else:
         summarize(config["paths"]["runs"])
 
