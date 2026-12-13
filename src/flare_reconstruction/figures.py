@@ -157,27 +157,42 @@ def plot_error_by_distance(tables, rank, path):
     save(figure, path)
 
 
-def plot_loss_conditions(groups, rank, path):
-    """A point for each of the eight conditions at weight 1, and a line through the weights of each single term."""
-    base = run_name("vidon_learned", rank)
-    points = {}  # the terms of a run, as ((letter, weight), ...) -> its field and current errors
+def loss_points(groups, base):
+    """The runs of one network, as {its loss terms ((letter, weight), ...): its field and current errors}."""
+    points = {}
     for name, paths in groups.items():
         match = re.fullmatch(base + r"((?:_[SDA][\d.]+)*)", name)
         if match:
             rows = sum(map(read_errors, paths), [])
             terms = tuple((letter, float(weight)) for letter, weight in re.findall(r"_([SDA])([\d.]+)", match[1]))
             points[terms] = (mean_error(rows, ERROR_NAMES[:3]), mean_error(rows, ERROR_NAMES[3:]))
+    return points
+
+
+def plot_loss_conditions(groups, rank, path):
+    """A point for each of the eight conditions at weight 1, and a line through the weights of each single term.
+
+    The conditions are those of VIDON. A network of another kind trained with a term has a point for its
+    value loss and the same lines from it.
+    """
     figure, axis = plt.subplots(figsize=(6.5, 5))
-    for term, letter in LOSS_TERMS.items():
-        weights = sorted(terms[0][1] for terms in points if len(terms) == 1 and terms[0][0] == letter)
-        if weights and () in points:
-            line = [points[()]] + [points[((letter, weight),)] for weight in weights]
-            span = f", weights {weights[0]:g} to {weights[-1]:g}" if len(weights) > 1 else ""
-            axis.plot(*zip(*line), marker=".", label=f"{term} term ({letter}){span}")
-    for terms, (B, JY) in points.items():
-        if all(weight == 1 for _, weight in terms):
-            axis.scatter(B, JY, color="k", zorder=3)
-            axis.annotate("V" + "".join(letter for letter, _ in terms), (B, JY), xytext=(5, 5), textcoords="offset points")
+    for kind in ("vidon_learned", "vidon_attention", "vidon_attention_lse"):
+        points = loss_points(groups, run_name(kind, rank))
+        named = kind == "vidon_learned"  # the network that names the lines and has every condition
+        for color, (term, letter) in zip(("C0", "C1", "C2"), LOSS_TERMS.items()):
+            weights = sorted(terms[0][1] for terms in points if len(terms) == 1 and terms[0][0] == letter)
+            if weights and () in points:
+                line = [points[()]] + [points[((letter, weight),)] for weight in weights]
+                span = f", weights {weights[0]:g} to {weights[-1]:g}" if len(weights) > 1 else ""
+                axis.plot(*zip(*line), marker=".", color=color, label=f"{term} term ({letter}){span}" if named else None)
+        if named:
+            for terms, (B, JY) in points.items():
+                if all(weight == 1 for _, weight in terms):
+                    axis.scatter(B, JY, color="k", zorder=3)
+                    label = "V" + "".join(letter for letter, _ in terms)
+                    axis.annotate(label, (B, JY), xytext=(5, 5), textcoords="offset points")
+        elif len(points) > 1:
+            axis.scatter(*points[()], color=COLORS[kind], marker="s", zorder=3, label=f"{LABELS[kind]}, value loss")
     if "lse" in groups:
         rows = read_errors(groups["lse"][0])
         B, JY = mean_error(rows, ERROR_NAMES[:3]), mean_error(rows, ERROR_NAMES[3:])
